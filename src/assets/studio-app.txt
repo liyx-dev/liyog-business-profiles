@@ -238,7 +238,7 @@
     var m = pageMeta(S.page), home = S.page === "home";
     top.innerHTML =
       (home ? "" : '<button type="button" class="bz-st-icon-btn bz-st-back" data-go="home" aria-label="Back to Studio home">' + ic("back", 22) + "</button>") +
-      '<div class="bz-st-top-t"><span class="bz-st-eyebrow">' + esc(S.p.business_name) + " · Studio</span><h1 id=\"st-h1\" tabindex=\"-1\">" + (home ? "Welcome back" : esc(m.label)) + "</h1></div>" +
+      '<div class="bz-st-top-t"><span class="bz-st-eyebrow">' + esc(S.p.business_name) + " · Studio</span><h1 id=\"st-h1\" tabindex=\"-1\">" + (home ? esc(greeting()) : esc(m.label)) + "</h1></div>" +
       '<div class="bz-st-top-acts">' + (home ? "" : '<button type="button" class="bz-st-icon-btn" data-act="refresh" aria-label="Refresh this section" title="Refresh">' + ic("refresh", 20) + "</button>") +
       '<a class="bz-st-icon-btn" href="/b/' + encodeURIComponent(S.p.slug) + '" aria-label="View my public page" title="View my public page">' + ic("ext", 20) + "</a></div>";
     if (chips) {
@@ -294,6 +294,11 @@
   /* ------------------------------ PAGES ------------------------------ */
 
   /* ------------------------------ plan: trial, reminders, hidden items ------------------------------ */
+  function greeting() {
+    var h = new Date().getHours(), first = String((S.user && S.user.name) || "").trim().split(/\s+/)[0] || "";
+    var hi = h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 17 ? "Good afternoon" : h >= 17 && h < 21 ? "Good evening" : "Working late";
+    return hi + (first ? ", " + first : "");
+  }
   function alertHtml() {
     var ps = S.ps; if (!ps || !ps.reminder) return "";
     var n = ps.hidden || 0, d = ps.trial.daysLeft, label = ps.trial.planLabel || "Premium", v = ps.trial.viewsGained || 0, m;
@@ -333,6 +338,7 @@
       var q = new URLSearchParams(location.search), r = q.get("pay"); if (!r) return;
       q.delete("pay"); history.replaceState({}, "", location.pathname + (q.toString() ? "?" + q.toString() : ""));
       if (r === "success") { toast("Payment received. Your plan is on!"); if (W.LiyogStudioHooks) W.LiyogStudioHooks.afterPlanChange(); }
+      else if (r === "pending") toast("We are waiting for your transfer. Your plan turns on by itself as soon as it arrives.");
       else toast("We couldn't confirm that payment. If money left your account, please message us on WhatsApp.", "error");
     } catch (e) { /* cosmetic */ }
   }
@@ -538,6 +544,7 @@
     view.innerHTML =
       '<section class="bz-st-card"><h3 class="bz-st-h3">Invite friends to BiziPlex</h3><p class="bz-st-note">Share your personal link. When a friend joins and completes their own brand profile, it counts as a referral.</p>' +
       '<div class="bz-st-linkbox"><input type="text" readonly value="' + esc(link) + '" aria-label="Your referral link" id="rf-link"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-ref">' + ic("link", 16) + "<span>Copy</span></button></div>" +
+      '<p class="bz-st-note" style="margin:14px 0 6px">Or give friends your code to type when they sign up:</p><div class="bz-st-linkbox"><input type="text" readonly value="' + esc(code) + '" aria-label="Your referral code" id="rf-code"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-code">' + ic("link", 16) + "<span>Copy code</span></button></div>" +
       '<div class="bz-st-row"><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="share-ref">' + ic("share", 18) + "<span>Share link</span></button></div></section>" +
       '<section class="bz-st-card"><h3 class="bz-st-h3">People you\'ve referred</h3><div id="rf-sum"><div class="bz-st-sk" style="height:48px"></div></div><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="referrals-list">' + ic("users", 18) + "<span>See the full list</span></button></section>";
     return getJson("/api/profiles/" + p.id + "/referrals", 60000).then(function (r) {
@@ -556,7 +563,8 @@
     }
     var sub = ps && ps.subscription, line = "";
     if (ps) {
-      if (ps.trial.active) line = "Free trial · " + ps.trial.daysLeft + " day" + (ps.trial.daysLeft === 1 ? "" : "s") + " left";
+      if (ps.paused) line = "Paused for now. Your remaining days are kept.";
+      else if (ps.trial.active) line = "Free trial · " + ps.trial.daysLeft + " day" + (ps.trial.daysLeft === 1 ? "" : "s") + " left";
       else if (sub) line = (sub.auto_renew ? "Renews on " : "Ends on ") + fmtDate(sub.current_period_end);
       else line = ps.planId === "free" ? "You're on the free plan" : "Your plan is active";
     }
@@ -568,7 +576,9 @@
     if (sub) {
       html += '<section class="bz-st-card"><h3 class="bz-st-h3">How you pay</h3><div class="bz-pl-facts"><div><span>Plan</span><strong>' + esc(cap(sub.plan_id)) + '</strong></div><div><span>Every</span><strong>' + (sub.billing === "monthly" ? "Month" : sub.billing === "semiannual" ? "6 months" : "Year") + "</strong></div><div><span>Card</span><strong>" + (sub.card_last4 ? "•••• " + esc(sub.card_last4) : "Paid by WhatsApp") + "</strong></div></div>" +
         '<p class="bz-st-note" style="margin-top:12px">' + (sub.auto_renew ? "It renews by itself. Turn that off and your plan stays on until " + esc(fmtDate(sub.current_period_end)) + "." : "It will not renew by itself. Your plan stays on until " + esc(fmtDate(sub.current_period_end)) + ".") + "</p>" +
-        (sub.card_last4 ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="' + (sub.auto_renew ? "auto-renew-off" : "auto-renew-on") + '">' + (sub.auto_renew ? "Turn off auto-renew" : "Turn on auto-renew") + "</button>" : "") + "</section>";
+        '<div class="bz-st-row" style="justify-content:flex-start">' + (sub.card_last4 ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="' + (sub.auto_renew ? "auto-renew-off" : "auto-renew-on") + '">' + (sub.auto_renew ? "Turn off auto-renew" : "Turn on auto-renew") + "</button>" +
+          '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="remove-card">Remove my card</button>' : "") +
+        '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="upgrade">' + (sub.card_last4 ? "Use a different card or pay by transfer" : "Renew or change my plan") + "</button></div></section>";
     }
     html += '<section class="bz-st-card"><h3 class="bz-st-h3">What you can do</h3>' + meter("Items (products + services)", used, L.max_products == null ? 5 : L.max_products) + meter("Collections", st.collections || 0, L.max_collections == null ? 2 : L.max_collections) +
       '<div class="bz-pl-facts"><div><span>Photos per item</span><strong>' + (L.max_images_per_product == null ? 1 : lim(L.max_images_per_product)) + "</strong></div><div><span>Items per collection</span><strong>" + (L.max_items_per_collection == null ? 25 : lim(L.max_items_per_collection)) + "</strong></div><div><span>Video on items</span><strong>" + (L.video_allowed ? "Included" : "Not included") + "</strong></div></div></section>";
@@ -584,9 +594,16 @@
     if (act === "reload") return location.reload();
     if (act === "retry" || act === "refresh") return refreshPage();
     if (act === "trial") {
+      if (W.LiyogPlansUI && W.LiyogPlansUI.openTrialPitch) return W.LiyogPlansUI.openTrialPitch(p, W.LiyogStudioHooks.afterPlanChange);
       a.disabled = true;
       return api("POST", "/api/plans/trial/start", { profile_id: p.id }).then(function () { toast("Your free trial has started!"); W.LiyogStudioHooks.afterPlanChange(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; });
     }
+    if (act === "remove-card") {
+      if (!window.confirm("Remove your saved card? Your plan stays on until the end of what you paid for, and then it won't renew by itself.")) return;
+      a.disabled = true;
+      return api("POST", "/api/plans/remove-card", { profile_id: p.id }).then(function () { toast("Your card was removed."); W.LiyogStudioHooks.afterPlanChange(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; });
+    }
+    if (act === "copy-code") { var cin = $("#rf-code"); return copyText(cin ? cin.value : "").then(function () { toast("Code copied!"); }, function () { window.prompt("Copy this code", cin ? cin.value : ""); }); }
     if (act === "auto-renew-off" || act === "auto-renew-on") {
       a.disabled = true;
       return api("POST", "/api/plans/auto-renew", { profile_id: p.id, on: act === "auto-renew-on" }).then(function () { toast(act === "auto-renew-on" ? "Auto-renew is on." : "Auto-renew is off. Your plan stays on until the end of what you paid for."); W.LiyogStudioHooks.afterPlanChange(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; });
