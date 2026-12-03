@@ -25,11 +25,18 @@ export const SETTING_DEFS = {
   trial_per_user:       { def: "1", type: "int", min: 1, max: 5, group: "Free trial", label: "Trials allowed per person (across all their brands)" },
   reminder_days:        { def: "3,1", type: "list", group: "Free trial", label: "Remind them when this many days are left (e.g. 3,1)" },
   sub_enabled:          { def: "1", type: "bool", group: "Paid plans", label: "Monthly / yearly plans switched on" },
-  sub_billing_offered:  { def: "monthly,semiannual,yearly", type: "list", group: "Paid plans", label: "Billing choices shown (monthly, semiannual, yearly)" },
+  sub_billing_offered:  { def: "monthly,quarterly,semiannual,yearly", type: "list", group: "Paid plans", label: "Billing choices shown (monthly, quarterly, semiannual, yearly)" },
+  sub_methods:          { def: "card,transfer,manual", type: "list", group: "Paid plans", label: "Ways to pay shown (card, transfer, manual)" },
   sub_grace_days:       { def: "3", type: "int", min: 0, max: 30, group: "Paid plans", label: "Days a plan stays on after a payment is missed" },
   sub_retry_days:       { def: "3", type: "int", min: 1, max: 14, group: "Paid plans", label: "Daily payment retries before giving up" },
   sub_renewals_per_run: { def: "10", type: "int", min: 1, max: 200, group: "Paid plans", label: "Renewals charged per nightly run" },
   sub_upgrade_credit:   { def: "1", type: "bool", group: "Paid plans", label: "Give credit for unused time when upgrading" },
+  country_priority:     { def: "signup_first", type: "choice", options: ["signup_first", "detected_first", "signup_only", "detected_only"], group: "Prices by country", label: "Which country decides the price (signup_first = the country they chose at sign-up, else detected)" },
+  trial_pitch_title:    { def: "Unlock {plan} free for {days} days", type: "text", max: 90, group: "Trial popup wording", label: "Popup headline ({plan} {days} {free_items} {plan_items} {hidden_items} can be used)" },
+  trial_pitch_hook:     { def: "Brands on {plan} get seen more and sell more. Try it before you decide.", type: "text", max: 220, group: "Trial popup wording", label: "Popup opening line" },
+  trial_pitch_extra:    { def: "No card needed.|Nothing to pay today.", type: "text", max: 300, group: "Trial popup wording", label: "Extra good things to show (separate lines with |)" },
+  trial_pitch_loss:     { def: "", type: "text", max: 300, group: "Trial popup wording", label: "Extra 'what you lose' lines (separate with |). The main ones are written for you." },
+  trial_pitch_button:   { def: "Start my {days} days", type: "text", max: 40, group: "Trial popup wording", label: "Popup button" },
   legacy_ends_at:       { def: "", type: "date", group: "Old one-time plans", label: "End date for old one-time plans (empty = they keep them for good)" }
 };
 
@@ -42,6 +49,8 @@ export function parseSetting(key, raw) {
   if (d.type === "bool") return v === "1" || v === "true" || v === "on";
   if (d.type === "int") { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(d.max, Math.max(d.min, n)) : Number(d.def); }
   if (d.type === "list") return String(v).split(",").map((x) => x.trim()).filter(Boolean);
+  if (d.type === "choice") return d.options.includes(v) ? v : d.def;
+  if (d.type === "text") return String(v).slice(0, d.max || 300);
   return v;
 }
 
@@ -114,9 +123,10 @@ export async function recomputeEffectivePlan(env, profileId, { now = Date.now() 
   const legacyEnd = S.legacy_ends_at ? Date.parse(S.legacy_ends_at) : NaN;
   const cands = [];
   if (base && !(Number.isFinite(legacyEnd) && now > legacyEnd)) cands.push(base);
-  const grantOn = row.grant_tier_id && (!row.grant_ends_at || parseSql(row.grant_ends_at) > now);
-  const subOn = row.sub_tier_id && parseSql(row.sub_ends_at) > now;
-  const trialOn = row.trial_tier_id && parseSql(row.trial_ends_at) > now;
+  const paused = !!row.paused_at;     // a paused plan gives nothing until you resume it (the days are kept)
+  const grantOn = !paused && row.grant_tier_id && (!row.grant_ends_at || parseSql(row.grant_ends_at) > now);
+  const subOn = !paused && row.sub_tier_id && parseSql(row.sub_ends_at) > now;
+  const trialOn = !paused && row.trial_tier_id && parseSql(row.trial_ends_at) > now;
   if (grantOn) cands.push(row.grant_tier_id);
   if (subOn) cands.push(row.sub_tier_id);
   if (trialOn) cands.push(row.trial_tier_id);
@@ -124,7 +134,7 @@ export async function recomputeEffectivePlan(env, profileId, { now = Date.now() 
   let best = null, bestRank = -1;
   for (const t of cands) { const r = rankOfTier(cat, t); if (r > bestRank) { best = t; bestRank = r; } }
 
-  const clearTrial = row.trial_tier_id && !trialOn, clearSub = row.sub_tier_id && !subOn, clearGrant = row.grant_tier_id && !grantOn;
+  const clearTrial = !paused && row.trial_tier_id && !trialOn, clearSub = !paused && row.sub_tier_id && !subOn, clearGrant = !paused && row.grant_tier_id && !grantOn;
   const changed = (profile.tier_id || null) !== best;
   await env.DB.batch([
     ...(changed ? [env.DB.prepare("UPDATE profiles SET tier_id = ? WHERE id = ?").bind(best, profileId)] : []),
@@ -184,7 +194,7 @@ export async function applyPlanChange(env, profileId, opts = {}) {
 /** Cheap check used when the owner opens the Studio: if a trial / plan / gift has ended since the last look, apply it now. */
 export async function syncIfDue(env, profileId, { now = Date.now() } = {}) {
   const row = await getRow(env, profileId);
-  if (!row) return false;
+  if (!row || row.paused_at) return false;
   const gone = (tier, end) => tier && Number.isFinite(parseSql(end)) && parseSql(end) <= now;
   const due = gone(row.trial_tier_id, row.trial_ends_at) || gone(row.sub_tier_id, row.sub_ends_at) || (row.grant_tier_id && row.grant_ends_at && parseSql(row.grant_ends_at) <= now);
   if (!due) return false;
@@ -274,7 +284,7 @@ export async function getPlanStatus(env, profile, { now = Date.now() } = {}) {
       daysLeft, endsAt: trialActive ? row.trial_ends_at : null,
       viewsGained: trialActive && Number.isFinite(trialStartMs) ? Math.max(0, (profile.profile_views || 0) - (row.trial_views_start || 0)) : 0
     },
-    subscription: sub, hidden, reminder, graceDays: S.sub_grace_days
+    paused: !!(row && row.paused_at), subscription: sub, hidden, reminder, graceDays: S.sub_grace_days
   };
 }
 
@@ -287,17 +297,17 @@ export async function runPlanMaintenance(env, { now = Date.now(), limit = 60 } =
   try {
     const { results } = await env.DB.prepare(
       `SELECT profile_id FROM profile_plan
-       WHERE (trial_tier_id IS NOT NULL AND trial_ends_at <= ?) OR (sub_tier_id IS NOT NULL AND sub_ends_at <= ?)
-          OR (grant_tier_id IS NOT NULL AND grant_ends_at IS NOT NULL AND grant_ends_at <= ?) LIMIT ?`).bind(stamp, stamp, stamp, limit).all();
+       WHERE paused_at IS NULL AND ((trial_tier_id IS NOT NULL AND trial_ends_at <= ?) OR (sub_tier_id IS NOT NULL AND sub_ends_at <= ?)
+          OR (grant_tier_id IS NOT NULL AND grant_ends_at IS NOT NULL AND grant_ends_at <= ?)) LIMIT ?`).bind(stamp, stamp, stamp, limit).all();
     for (const r of results) {
       try { await applyPlanChange(env, r.profile_id, { now }); out.processed++; }
       catch (e) { out.failed++; console.error("Plan maintenance failed for one brand:", e); }
     }
   } catch (e) { console.error("Plan maintenance sweep failed:", e); }
   try {
-    const old = sqlTime(now - 2 * DAY);   // checkouts that were started but never paid
+    const old = sqlTime(now - 2 * DAY), older = sqlTime(now - 14 * DAY);   // checkouts that were started but never paid (bank-transfer ones wait 14 days for you to confirm)
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM subscription_payments WHERE status = 'pending' AND created_at < ?").bind(old),
+      env.DB.prepare("DELETE FROM subscription_payments WHERE status = 'pending' AND ((method = 'card' AND created_at < ?) OR created_at < ?)").bind(old, older),
       env.DB.prepare("DELETE FROM subscriptions WHERE status = 'pending' AND created_at < ? AND id NOT IN (SELECT subscription_id FROM subscription_payments)").bind(old)
     ]);
     out.cleaned = 1;
