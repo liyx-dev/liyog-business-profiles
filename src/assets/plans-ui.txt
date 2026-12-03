@@ -74,7 +74,7 @@
     if (!S.billing || !d.billing.some(function (b) { return b.id === S.billing; })) S.billing = (d.billing.filter(function (b) { return b.id === "monthly"; })[0] || d.billing[0]).id;
     var months = (d.billing.filter(function (b) { return b.id === S.billing; })[0] || { months: 1 }).months;
 
-    var html = '<h3 class="lpp-h">Choose your plan</h3><p class="lpp-sub">Pay monthly, or save when you pay for longer. Cancel any time.</p>';
+    var html = '<h3 class="lpp-h">Choose your plan</h3><p class="lpp-sub">Pay monthly, or save when you pay for longer. Cancel any time. ' + (d.localPrice && d.countryName ? "Prices for " + esc(d.countryName) + "." : "Prices in US dollars.") + '</p>';
     if (trial.enabled && st.trial && st.trial.eligible) html += '<div class="lpp-trial"><span><b>Not sure yet?</b> Try ' + esc(trial.planLabel || "Premium") + ' free for ' + trial.days + ' days. No card needed.</span><button type="button" class="lp-btn lp-btn-primary" id="lpp-trial" style="min-height:40px"><span>Try free</span></button></div>';
     if (st.trial && st.trial.active) html += '<div class="lpp-trial"><span>Your free trial has <b>' + st.trial.daysLeft + ' day' + (st.trial.daysLeft === 1 ? "" : "s") + '</b> left. Pick a plan to keep everything.</span></div>';
     if (d.billing.length > 1) html += '<div class="lpp-seg" role="tablist">' + d.billing.map(function (b) {
@@ -95,11 +95,7 @@
     Array.prototype.forEach.call(body.querySelectorAll("[data-b]"), function (b) { b.addEventListener("click", function () { S.billing = b.dataset.b; renderChoose(); }); });
     Array.prototype.forEach.call(body.querySelectorAll("[data-plan]"), function (c) { c.addEventListener("click", function () { renderPay(c.dataset.plan); }); });
     var tb = document.getElementById("lpp-trial");
-    if (tb) tb.addEventListener("click", function () {
-      tb.disabled = true; tb.firstChild.textContent = "Starting…";
-      api("POST", "/api/plans/trial/start", { profile_id: S.p.id }).then(function () { toast("Your free trial has started!"); close(); if (typeof S.onChange === "function") S.onChange(); else setTimeout(function () { location.reload(); }, 600); })
-        .catch(function (e) { toast(e.message, "error"); tb.disabled = false; tb.firstChild.textContent = "Try free"; });
-    });
+    if (tb) tb.addEventListener("click", function () { close(); openTrialPitch(S.p, S.onChange); });
   }
 
   function renderPay(planId) {
@@ -107,41 +103,71 @@
     body.innerHTML = '<button type="button" class="lpp-back" id="lpp-back">&larr; Back</button><div class="lpp-skel"></div>';
     document.getElementById("lpp-back").addEventListener("click", renderChoose);
     api("GET", "/api/plans/quote?profile_id=" + encodeURIComponent(S.p.id) + "&plan_id=" + encodeURIComponent(planId) + "&billing=" + encodeURIComponent(S.billing)).then(function (r) {
+      var M = {}; (S.data.methods || []).forEach(function (m) { M[m] = 1; });
       var q = r.quote, foreign = q.currency !== "NGN", every = S.billing === "monthly" ? "month" : S.billing === "semiannual" ? "6 months" : "year";
       body.innerHTML = '<button type="button" class="lpp-back" id="lpp-back">&larr; Back</button><h3 class="lpp-h">' + esc(q.planLabel) + '</h3><p class="lpp-sub">One last look, then pay.</p>' +
         '<div class="lpp-rows"><div class="lpp-row"><span>Plan</span><b>' + esc(q.planLabel) + '</b></div><div class="lpp-row"><span>Pays every</span><b>' + every + '</b></div><div class="lpp-row"><span>Price</span><b>' + money(q.amount, q.currency) + "</b></div>" +
         (q.credit > 0 ? '<div class="lpp-row"><span>Credit for your old plan</span><b>− ' + money(q.credit, "NGN") + "</b></div>" : "") +
         '<div class="lpp-row lpp-total"><span>You pay today</span><b>' + (foreign && !q.credit ? money(q.amount, q.currency) + " (charged as " + money(q.ngnCharge, "NGN") + ")" : money(q.ngnCharge, "NGN")) + "</b></div></div>" +
         (q.mode === "upgrade" ? '<div class="lpp-note">Your new plan starts today. The unused time on your old plan is taken off the price above.</div>' : q.mode === "same" ? '<div class="lpp-note">This adds another period to the plan you already have.</div>' : "") +
-        '<button type="button" class="lp-btn lp-btn-primary" id="lpp-card" style="width:100%;margin-bottom:10px"><span>Pay with card (renews by itself)</span></button>' +
-        '<button type="button" class="lp-btn lp-btn-outline-subtle" id="lpp-wa" style="width:100%"><span>Pay through WhatsApp (one time)</span></button>' +
-        '<p class="lpp-fine">Card payments renew every ' + every + ' at the same price. Turn it off any time in Studio, then Plan. Through WhatsApp you pay for one period and we switch it on for you.</p>';
+        (M.card ? '<button type="button" class="lp-btn lp-btn-primary" id="lpp-card" style="width:100%;margin-bottom:10px"><span>Pay with card (renews by itself)</span></button>' : "") +
+        (M.transfer ? '<button type="button" class="lp-btn ' + (M.card ? "lp-btn-outline-subtle" : "lp-btn-primary") + '" id="lpp-tr" style="width:100%;margin-bottom:10px"><span>Pay by transfer or USSD (one time)</span></button>' : "") +
+        (M.manual ? '<button type="button" class="lp-btn lp-btn-outline-subtle" id="lpp-bk" style="width:100%"><span>Send to our bank account</span></button>' : "") +
+        '<p class="lpp-fine">' + (M.card ? "Card payments renew every " + every + " at the same price. Turn it off any time in Studio, then Plan. " : "") + (M.transfer || M.manual ? "Paying by transfer covers one period and does not renew: you choose again when it ends. " : "") + "Your card number and PIN never touch our servers." + '</p>';
       document.getElementById("lpp-back").addEventListener("click", renderChoose);
       function go(method, btn) {
         btn.disabled = true; var label = btn.firstChild.textContent; btn.firstChild.textContent = "Please wait…";
         api("POST", "/api/plans/checkout", { profile_id: S.p.id, plan_id: planId, billing: S.billing, method: method }).then(function (d) {
-          if (d.method === "card") { window.location.href = d.authorizationUrl; return; }
-          renderManual(d.purchase);
+          if (d.authorizationUrl) { window.location.href = d.authorizationUrl; return; }
+          renderManual(d);
         }).catch(function (e) { toast(e.message, "error"); btn.disabled = false; btn.firstChild.textContent = label; });
       }
-      document.getElementById("lpp-card").addEventListener("click", function (e) { go("card", e.currentTarget); });
-      document.getElementById("lpp-wa").addEventListener("click", function (e) { go("manual", e.currentTarget); });
+      var bc = document.getElementById("lpp-card"), bt = document.getElementById("lpp-tr"), bb = document.getElementById("lpp-bk");
+      if (bc) bc.addEventListener("click", function (e) { go("card", e.currentTarget); });
+      if (bt) bt.addEventListener("click", function (e) { go("transfer", e.currentTarget); });
+      if (bb) bb.addEventListener("click", function (e) { go("manual", e.currentTarget); });
     }).catch(function (e) {
       body.innerHTML = '<button type="button" class="lpp-back" id="lpp-back">&larr; Back</button><p class="lpp-note">' + esc(e.message) + "</p>";
       document.getElementById("lpp-back").addEventListener("click", renderChoose);
     });
   }
 
-  function renderManual(pu) {
-    var body = sheet(), every = S.billing === "monthly" ? "1 month" : S.billing === "semiannual" ? "6 months" : "1 year";
-    body.innerHTML = '<h3 class="lpp-h">Almost done</h3><p class="lpp-sub">Send us a WhatsApp message with your payment. We switch your ' + esc(pu.planLabel) + " plan on (" + every + ") as soon as we confirm it.</p>" +
-      '<button type="button" class="lp-btn lp-btn-primary" id="lpp-send" style="width:100%"><span>Message us on WhatsApp</span></button>';
-    document.getElementById("lpp-send").addEventListener("click", function () {
-      var text = ["I'd like to pay for my plan.", "Brand: " + S.p.business_name + " (" + BASE + "/b/" + S.p.slug + ")", "Plan: " + pu.planLabel + " for " + every, "Amount: " + money(pu.amount, pu.currency), "Payment ID: " + pu.id].join("\n");
-      fetch(BASE + "/api/boost-config").then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (cfg) {
-        window.open("https://wa.me/" + (cfg.adminWhatsapp || "") + "?text=" + encodeURIComponent(text), "_blank"); close();
-      });
+  function copyBtn(text) { return '<button type="button" class="lp-btn lp-btn-outline-subtle lpp-copy" data-copy="' + esc(text) + '" style="min-height:34px;padding:0 12px"><span>Copy</span></button>'; }
+  function renderManual(d) {
+    var body = sheet(), pu = d.purchase, banks = d.banks || [], every = S.billing === "monthly" ? "1 month" : S.billing === "quarterly" ? "3 months" : S.billing === "semiannual" ? "6 months" : "1 year";
+    var html = '<h3 class="lpp-h">Send your payment</h3><p class="lpp-sub">Pay exactly the amount below, put the reference in the transfer note, then send us the receipt on WhatsApp. We switch on your ' + esc(pu.planLabel) + " plan (" + every + ") as soon as we confirm it.</p>" +
+      '<div class="lpp-rows"><div class="lpp-row"><span>Reference</span><b>' + esc(pu.ref) + "</b></div></div>";
+    banks.forEach(function (b) {
+      var amt = b.currency === "NGN" ? money(pu.ngnCharge, "NGN") : b.currency === pu.currency ? money(pu.amount, pu.currency) : money(pu.ngnCharge, "NGN");
+      html += '<div class="lpp-rows"><div class="lpp-row"><span>Bank</span><b>' + esc(b.bank_name) + '</b></div><div class="lpp-row"><span>Account number</span><b>' + esc(b.account_number) + " " + copyBtn(b.account_number) + '</b></div><div class="lpp-row"><span>Account name</span><b>' + esc(b.account_name) + '</b></div><div class="lpp-row lpp-total"><span>Send exactly</span><b>' + amt + "</b></div>" + (b.note ? '<div class="lpp-row"><span>Note</span><b>' + esc(b.note) + "</b></div>" : "") + "</div>";
     });
+    html += '<button type="button" class="lp-btn lp-btn-primary" id="lpp-send" style="width:100%"><span>I have paid: send receipt on WhatsApp</span></button><p class="lpp-fine">Keep your receipt. If we don\'t confirm within a few hours, message us with the reference.</p>';
+    body.innerHTML = html;
+    Array.prototype.forEach.call(body.querySelectorAll("[data-copy]"), function (c) { c.addEventListener("click", function () { try { navigator.clipboard.writeText(c.dataset.copy); toast("Copied!"); } catch (e) { toast("Copy it by hand: " + c.dataset.copy, "error"); } }); });
+    document.getElementById("lpp-send").addEventListener("click", function () {
+      var text = ["I have paid for my plan.", "Brand: " + S.p.business_name + " (" + BASE + "/b/" + S.p.slug + ")", "Plan: " + pu.planLabel + " for " + every, "Reference: " + pu.ref, "Payment ID: " + pu.id].join("\n");
+      fetch(BASE + "/api/boost-config").then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (cfg) { window.open("https://wa.me/" + (cfg.adminWhatsapp || "") + "?text=" + encodeURIComponent(text), "_blank"); close(); });
+    });
+  }
+
+  /* The "Try Premium" popup: what you get, what happens after, then one button. Wording comes from your settings. */
+  function openTrialPitch(p, onChange) {
+    S.p = p; S.onChange = onChange;
+    var body = sheet(); body.innerHTML = '<div class="lpp-skel"></div><div class="lpp-skel"></div>';
+    api("GET", "/api/plans/trial/pitch?profile_id=" + encodeURIComponent(p.id)).then(function (r) {
+      var t = r.pitch;
+      body.innerHTML = '<h3 class="lpp-h">' + esc(t.title) + '</h3><p class="lpp-sub">' + esc(t.hook) + "</p>" +
+        '<div class="lpp-rows"><div class="lpp-row" style="display:block"><b style="text-align:left;display:block;margin-bottom:6px">You get</b><ul class="lpp-feat" style="margin:0">' + t.gains.map(function (g) { return "<li>" + esc(g) + "</li>"; }).join("") + "</ul></div></div>" +
+        '<div class="lpp-note"><b>After ' + t.days + " days</b><ul style=\"margin:6px 0 0;padding-left:18px\">" + t.loses.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") + "</ul></div>" +
+        '<button type="button" class="lp-btn lp-btn-primary" id="lpp-go" style="width:100%;margin-bottom:8px"><span>' + esc(t.button) + '</span></button><button type="button" class="lpp-back" id="lpp-later" style="display:block;margin:0 auto">Maybe later</button>';
+      document.getElementById("lpp-later").addEventListener("click", close);
+      var go = document.getElementById("lpp-go");
+      go.addEventListener("click", function () {
+        go.disabled = true; var label = go.firstChild.textContent; go.firstChild.textContent = "Starting…";
+        api("POST", "/api/plans/trial/start", { profile_id: p.id }).then(function () { toast("Your free trial has started!"); close(); if (typeof onChange === "function") onChange(); else setTimeout(function () { location.reload(); }, 600); })
+          .catch(function (e) { toast(e.message, "error"); go.disabled = false; go.firstChild.textContent = label; });
+      });
+    }).catch(function (e) { body.innerHTML = '<p class="lpp-note">' + esc(e.message) + '</p><button type="button" class="lpp-back" id="lpp-x2">Close</button>'; document.getElementById("lpp-x2").addEventListener("click", close); });
   }
 
   function open(p, fallback, onChange) {
@@ -153,6 +179,6 @@
     }).catch(function () { close(); if (fallback) fallback(); });
   }
 
-  window.LiyogPlansUI = { open: open };
+  window.LiyogPlansUI = { open: open, openTrialPitch: openTrialPitch };
 })();
 
