@@ -45,7 +45,8 @@ export async function getPlanLimits(env, planId) {
   const limits = { ...DEFAULT_LIMITS };
   try {
     const { results } = await env.DB.prepare("SELECT limit_key, value FROM plan_limits WHERE plan_id = ?").bind(planId).all();
-    for (const r of results) if (r.limit_key in limits) limits[r.limit_key] = Number(r.value);
+    // any limit name stored in plan_limits is available (BiziFeed, BiziChat, escrow...), not only the built-in ones
+    for (const r of results) if (/^[a-z0-9_]{2,40}$/.test(r.limit_key)) limits[r.limit_key] = Number(r.value);
   } catch (e) { /* defaults */ }
   limitCache.set(planId, { at: Date.now(), limits });
   return limits;
