@@ -567,7 +567,7 @@ if (url.pathname === "/admin-ui.js") return new Response(ADMIN_UI_JS, { headers:
       if (refCode && refCode.toLowerCase() !== slug.toLowerCase()) {
         const { results: referrer } = await env.DB.prepare(
           "SELECT id, owner_id FROM profiles WHERE referral_code = ? AND moderation_status = 'approved'"
-        ).bind(refCode).all();
+        ).bind(refCode.toLowerCase()).all();
         // Anti-cheat: the referring profile must exist, be approved, and
         // must not belong to the same Google account creating this new
         // profile (no self-referral via a second brand under one owner).
@@ -616,6 +616,12 @@ if (url.pathname === "/admin-ui.js") return new Response(ADMIN_UI_JS, { headers:
           { error: "We couldn't create your profile — please check your brand name and link, then try again." },
           400
         );
+      }
+// Country locked at sign-up (saved once; older members keep using the detected country)
+      const signupCountry = String(body.country_code || "").toUpperCase();
+      if (/^[A-Z]{2}$/.test(signupCountry)) {
+        try { await env.DB.prepare("UPDATE users SET country_code = ? WHERE id = ? AND (country_code IS NULL OR country_code = '')").bind(signupCountry, userId).run(); }
+        catch (e) { console.error("Saving the sign-up country failed (non-fatal):", e); }
       }
 
       return jsonResponse({ success: true, profileId, slug, moderationStatus: "approved" });
@@ -1680,3 +1686,5 @@ function extractR2KeyFromUrl(url) {
   const match = url.match(/\/api\/image\/(.+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
+
+
