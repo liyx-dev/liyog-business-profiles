@@ -11,6 +11,18 @@
 const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location.origin : "https://www.liyogworld.com.ng";
   let GOOGLE_CLIENT_ID = null;
 
+// Remember a referral code from the link (/join?ref=ojoka) for 30 days, even if the person signs in later.
+  (function rememberReferral() {
+    try {
+      const c = new URLSearchParams(window.location.search).get("ref");
+      if (c && /^[A-Za-z0-9_-]{1,40}$/.test(c)) localStorage.setItem("bz_ref", JSON.stringify({ c: c.toLowerCase(), t: Date.now() }));
+    } catch (e) { /* storage blocked: the link still works for this visit */ }
+  })();
+  function rememberedReferral() {
+    try { const s = JSON.parse(localStorage.getItem("bz_ref") || "null"); if (s && s.c && Date.now() - s.t < 30 * 86400000) return s.c; } catch (e) { /* ignore */ }
+    return "";
+  }
+
   window.LiyogAuth = {
     init,
     getCurrentUser,
@@ -178,8 +190,11 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
       categories = data.categories || [];
     } catch (e) { /* form still works with empty dropdown, shows a message */ }
 
+let accountCountries = { countries: [], mine: null };
+    try { const cr = await fetch(`${WORKER_BASE}/api/account/countries`, { credentials: "include" }); accountCountries = await cr.json(); } catch (e) { /* the form still works without it */ }
+
     const slugLocked = !!prefillSlug;
-    const refCode = new URLSearchParams(window.location.search).get("ref");
+    const initialRef = (new URLSearchParams(window.location.search).get("ref") || rememberedReferral() || "").slice(0, 40);
 
     containerEl.innerHTML = `
       <div class="lp-auth-card">
@@ -200,7 +215,7 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
 
           <label class="lp-field-label">Your unique link</label>
           <div class="lp-slug-input-wrap">
-            <span class="lp-slug-prefix">liyogworld.com.ng/b/</span>
+            <span class="lp-slug-prefix">${location.hostname.endsWith("biziplex.com") ? "biziplex.com" : "liyogworld.com.ng"}/b/</span>
             <input type="text" id="lp-input-slug" class="lp-field-input lp-slug-input" placeholder="yourbrand"
               value="${escAttr(prefillSlug || "")}" ${slugLocked ? "readonly" : ""} required maxlength="20">
           </div>
@@ -209,7 +224,16 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
           <label class="lp-field-label">Short tagline (optional)</label>
           <input type="text" id="lp-input-tagline" class="lp-field-input" placeholder="e.g. Quality goods, honest prices" maxlength="100">
 
-          <button type="submit" class="lp-btn lp-btn-primary lp-submit-btn" id="lp-submit-btn" disabled>
+       ${accountCountries.mine ? "" : `<label class="lp-field-label">Your country</label>
+          <select id="lp-input-country" class="lp-field-input" required>
+            <option value="">Choose your country</option>
+            ${(accountCountries.countries || []).map((c) => `<option value="${escAttr(c.code)}">${escHtml(c.name)}</option>`).join("")}
+          </select>
+          <p class="lp-slug-status">This sets your  payouts, and can't be changed later.</p>`}
+          <label class="lp-field-label">Who invited you? (optional)</label>
+          <input type="text" id="lp-input-ref" class="lp-field-input" placeholder="Their referral code" maxlength="40" value="${escAttr(initialRef)}">
+  
+ <button type="submit" class="lp-btn lp-btn-primary lp-submit-btn" id="lp-submit-btn" disabled>
             <span>Create My Brand Profile</span>
           </button>
         </form>
@@ -269,10 +293,10 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
     }
 
     function updateSubmitState() {
-      submitBtn.disabled = !(nameInput.value.trim() && document.getElementById("lp-input-category").value && slugAvailable);
+      const countryEl = document.getElementById("lp-input-country");
+      submitBtn.disabled = !(nameInput.value.trim() && document.getElementById("lp-input-category").value && slugAvailable && (!countryEl || countryEl.value));
     }
-
-    [nameInput, document.getElementById("lp-input-category")].forEach((el) => {
+[nameInput, document.getElementById("lp-input-category"), document.getElementById("lp-input-country")].filter(Boolean).forEach((el) => {
       el.addEventListener("input", updateSubmitState);
       el.addEventListener("change", updateSubmitState);
     });
@@ -292,7 +316,8 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
             business_category: document.getElementById("lp-input-category").value,
             slug: slugInput.value,
             tagline: document.getElementById("lp-input-tagline").value.trim() || null,
-            referred_by: refCode || null
+            referred_by: (document.getElementById("lp-input-ref") ? document.getElementById("lp-input-ref").value.trim() : initialRef) || null,
+            country_code: document.getElementById("lp-input-country") ? document.getElementById("lp-input-country").value : null
           })
         });
         const data = await res.json();
