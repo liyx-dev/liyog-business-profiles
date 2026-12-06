@@ -31,7 +31,7 @@
   function toast(m, err) { var t = document.createElement("div"); t.className = "toast" + (err ? " err" : ""); t.textContent = m; root.appendChild(t); setTimeout(function () { t.remove(); }, 3400); }
   function api(method, url, body) {
     return fetch(url, { method: method, headers: Object.assign({ "x-admin-secret": secret }, body ? { "content-type": "application/json" } : {}), body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || "Something went wrong (" + r.status + ")"); e.status = r.status; throw e; } return d; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || "Something went wrong (" + r.status + ") at " + url); e.status = r.status; throw e; } return d; }); });
   }
   function act(btn, p, okMsg, after) { btn.disabled = true; p.then(function (d) { toast(okMsg || "Done."); if (after) after(d); }).catch(function (e) { toast(e.message, true); }).then(function () { btn.disabled = false; }); }
 
