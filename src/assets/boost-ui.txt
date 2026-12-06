@@ -711,6 +711,29 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
 
     document.getElementById("lp-boost-back").addEventListener("click", () => openBoostSheet(p, { scope, product, keepState: true }));
 
+// "Pay from my earnings" appears only if you switched it on and they have earnings.
+    fetch(`${WORKER_BASE}/api/wallet/summary`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((w) => {
+        const manualBtn = document.getElementById("lp-boost-pay-manual");
+        if (!w || !w.boosts || !(w.spendable > 0) || !manualBtn || document.getElementById("lp-boost-pay-wallet")) return;
+        const wb = document.createElement("button");
+        wb.type = "button"; wb.id = "lp-boost-pay-wallet"; wb.className = "lp-btn lp-btn-primary lpb-btn-full"; wb.style.marginTop = "10px";
+        wb.innerHTML = `<span>Pay from my earnings (${formatPrice(w.spendable, "NGN")} available)</span>`;
+        manualBtn.insertAdjacentElement("afterend", wb);
+        wb.addEventListener("click", async () => {
+          wb.disabled = true;
+          try {
+            const res = await fetch(`${WORKER_BASE}/api/boost/checkout`, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...baseBody(), method: "wallet" }) });
+            const data = await res.json();
+            if (!res.ok || !data.success) { showToast(data.error || "Couldn't use your earnings. Please try again.", "error"); wb.disabled = false; return; }
+            showToast("Your boost is active!", "success");
+            closeSheet(overlay);
+            setTimeout(() => window.location.reload(), 900);
+          } catch (err) { showToast("Couldn't use your earnings. Please check your connection.", "error"); wb.disabled = false; }
+        });
+      }).catch(() => { /* the other ways to pay are still there */ });
+
     const baseBody = () => ({
       profile_id: p.id,
       scope,
