@@ -27,6 +27,7 @@
 //  selectBoostedItems (rotation engine) is NOT touched — that is 3b.
 // =====================================================================
 import { isAdminRequest } from "./security.js";
+import { spendFromWallet, reverseSpend } from "./wallet.js";
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -556,7 +557,7 @@ export async function handleBoostCheckout(request, env, userId) {
   if (duration_id && hasCustomInput) {
     return jsonResponse({ error: "Choose either a listed duration or a custom one, not both." }, 400);
   }
-  if (method !== "paystack" && method !== "manual") {
+  if (method !== "paystack" && method !== "manual" && method !== "wallet") {
     return jsonResponse({ error: "Invalid payment method." }, 400);
   }
 
@@ -639,7 +640,8 @@ export async function handleBoostCheckout(request, env, userId) {
   // cleanupOldLogs in index.js). If the column hasn't been added to the
   // database yet, fall back to the original insert so checkout can NEVER
   // fail because of it — the order of deploy vs. database change is safe.
-  const purchaseValues = [purchaseId, profile_id, scope, product_id || null, resolvedDurationId, resolvedCustomHours, countryCode, currency, amount, method, targeting.targetCountries, targeting.targetCategories, targeting.showCta];
+  const purchaseValues = [purchaseId, profile_id, scope, product_id || null, resolvedDurationId, resolvedCustomHours, countryCode, 
+currency, amount, method === "wallet" ? "manual" : method, targeting.targetCountries, targeting.targetCategories, targeting.showCta];
   try {
     await env.DB.prepare(
       `INSERT INTO boost_purchases (id, profile_id, scope, product_id, duration_id, custom_hours, country_code, currency, amount, method, status, target_countries, target_categories, show_cta, created_at)
@@ -669,6 +671,29 @@ export async function handleBoostCheckout(request, env, userId) {
       method: "manual",
       purchase: { id: purchaseId, scope, hours, currency, amount, recap }
     });
+  }
+
+if (method === "wallet") {
+    if ((await getSettingLocal(env, "wallet_spend_boosts", "0")) !== "1") return jsonResponse({ error: "Paying with earnings isn't available right now." }, 403);
+    let walletCharge;
+    try { walletCharge = await getBoostNgnChargeAmount(env, { currency, amount, country_code: countryCode }); }
+    catch (err) { console.error("Boost NGN conversion failed:", err); return jsonResponse({ error: "Couldn't calculate pricing right now. Please try again shortly." }, 502); }
+    const spent = await spendFromWallet(env, userId, walletCharge, { refType: "boost_purchase", refId: purchaseId, profileId: profile_id, memo: "Boost" });
+    if (!spent.ok) {
+      await env.DB.prepare("UPDATE boost_purchases SET status = 'failed' WHERE id = ?").bind(purchaseId).run();
+      return jsonResponse({ error: spent.error }, 400);
+    }
+    try {
+      await env.DB.prepare("UPDATE boost_purchases SET ngn_charge_amount = ? WHERE id = ?").bind(walletCharge, purchaseId).run();
+      const { results: walletRows } = await env.DB.prepare("SELECT * FROM boost_purchases WHERE id = ?").bind(purchaseId).all();
+      await applyConfirmedBoost(env, walletRows[0]);
+    } catch (err) {
+      console.error("Boost from earnings failed, returning the money:", err);
+      await reverseSpend(env, "boost_purchase", purchaseId);
+      await env.DB.prepare("UPDATE boost_purchases SET status = 'failed' WHERE id = ?").bind(purchaseId).run();
+      return jsonResponse({ error: "We couldn't start your boost, so nothing was taken from your earnings. Please try again." }, 500);
+    }
+    return jsonResponse({ success: true, method: "wallet", recap });
   }
 
   if (!env.PAYSTACK_SECRET_KEY) {
