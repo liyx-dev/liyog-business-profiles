@@ -14,6 +14,8 @@ import { isAdminRequest } from "./security.js";
 import { verifySessionToken } from "./auth.js";
 import { getPlanLimits, getProfileLimits } from "./plans.js";
 import { sealToken, openToken } from "./crypto-box.js";
+import { audit, balances, spendFromWallet, reverseSpend } from "./wallet.js";
+import { creditCommission, reverseCommission, handleTransferWebhook } from "./partner.js";
 import { handlePaystackWebhook as tiersWebhook } from "./tiers.js";
 import { handleBoostPaystackWebhook as boostWebhook, COUNTRY_NAMES } from "./boost.js";
 import { DAY, getSettings, getCatalog, tierOfPlan, sqlTime, parseSql, addMonths, applyPlanChange, getPlanStatus, startTrial, runPlanMaintenance } from "./plan-engine.js";
@@ -72,10 +74,7 @@ async function bankAccountsFor(env, countryRaw) {
   } catch (e) { return []; }
 }
 
-export async function audit(env, actor, action, target, detail) {
-  try { await env.DB.prepare("INSERT INTO audit_log (actor, action, target, detail) VALUES (?, ?, ?, ?)").bind(String(actor || "admin").slice(0, 40), String(action).slice(0, 60), target == null ? null : String(target).slice(0, 80), detail == null ? null : String(typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 500)).run(); }
-  catch (e) { /* the log must never stop a money action */ }
-}
+export { audit } from "./wallet.js";
 
 // ---- money: shown price -> what Paystack actually charges (your account settles in NGN) ----
 const up50 = (kobo) => Math.ceil(kobo / 100 / 50) * 50 * 100;
@@ -111,7 +110,7 @@ async function ownedProfile(env, profileId, userId) {
 // ---------------------------------------------------------------------
 async function pricing(request, env, url) {
   const S = await getSettings(env), cat = await getCatalog(env);
-  const rc = await resolveCountry(env, request, await sessionUser(request, env)), country = rc.code;
+  const uid = await sessionUser(request, env), rc = await resolveCountry(env, request, uid), country = rc.code;
   const trial = { enabled: !!S.trial_enabled, days: S.trial_days, planId: S.trial_plan_id, planLabel: (cat.byId[S.trial_plan_id] || {}).label || null };
   const off = { enabled: false, country, plans: [], billing: [], methods: [], trial };
   if (!onNewSite(url) || !S.sub_enabled) return json(off, 200, { "cache-control": "private, max-age=30" });
@@ -140,7 +139,9 @@ async function pricing(request, env, url) {
   const billing = offered.filter((b) => plans.some((p) => p.prices[b]));
   const methods = S.sub_methods.filter((m) => (m === "manual" ? false : ["card", "transfer"].includes(m) && !!env.PAYSTACK_SECRET_KEY));
   if (S.sub_methods.includes("manual") && (await bankAccountsFor(env, rc.country)).length) methods.push("manual");
-  return json({ enabled: plans.length > 0 && methods.length > 0, country, countryName: rc.name, countrySource: rc.source, localPrice: rc.local, methods, plans, billing: billing.map((b) => ({ id: b, label: BILLING[b].label, months: BILLING[b].months })), trial }, 200, { "cache-control": "private, max-age=30" });
+  let wallet = null;
+  if (uid && S.wallet_spend_plans) { try { const wb = await balances(env, uid); if (wb.spendable > 0) { methods.push("wallet"); wallet = { spendable: wb.spendable }; } } catch (e) { /* earnings tables not created yet */ } }
+  return json({ enabled: plans.length > 0 && methods.length > 0, country, countryName: rc.name, countrySource: rc.source, localPrice: rc.local, methods, wallet, plans, billing: billing.map((b) => ({ id: b, label: BILLING[b].label, months: BILLING[b].months })), trial }, 200, { "cache-control": "private, max-age=30" });
 }
 
 // ---------------------------------------------------------------------
@@ -194,7 +195,7 @@ async function makeQuote(env, request, profile, planId, billing, now) {
 const quoteView = (q) => ({ planId: q.planId, planLabel: q.plan.label, billing: q.billing, months: q.months, currency: q.price.currency, amount: q.price.amount, ngnCharge: q.ngnCharge, credit: q.credit, mode: q.mode });
 
 async function checkout(request, env, userId, now = Date.now()) {
-  const body = await readJson(request), method = ["manual", "card", "transfer"].includes(body.method) ? body.method : null;
+  const body = await readJson(request), method = ["manual", "card", "transfer", "wallet"].includes(body.method) ? body.method : null;
   if (!method) return fail("Choose how you'd like to pay.");
   const profile = await ownedProfile(env, body.profile_id, userId);
   if (!profile) return fail("Not your profile.", 403);
@@ -205,7 +206,8 @@ async function checkout(request, env, userId, now = Date.now()) {
   let q; try { q = await makeQuote(env, request, profile, body.plan_id, body.billing, now); } catch (e) { console.error("Quote failed:", e); return fail("We couldn't work out the price right now. Please try again shortly.", 502); }
   if (q.error) return fail(q.error);
   const S0 = await getSettings(env);
-  if (!S0.sub_methods.includes(method)) return fail("That way of paying isn't available right now.");
+  if (method !== "wallet" && !S0.sub_methods.includes(method)) return fail("That way of paying isn't available right now.");
+  if (method === "wallet" && !S0.wallet_spend_plans) return fail("Paying with earnings isn't switched on yet.");
   if ((method === "card" || method === "transfer") && !env.PAYSTACK_SECRET_KEY) return fail("Online payment isn't available right now. Please pay by bank transfer instead.", 503);
   const banks = method === "manual" ? await bankAccountsFor(env, q.countryRaw) : [];
   if (method === "manual" && !banks.length) return fail("Bank transfer details aren't set up yet. Please choose another way to pay.", 503);
@@ -225,6 +227,13 @@ async function checkout(request, env, userId, now = Date.now()) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
   ).bind(payId, subId, profile.id, kind, method, q.price.currency, q.price.amount, q.ngnCharge, q.credit, q.replaces).run();
 
+  if (method === "wallet") {
+    const spent = await spendFromWallet(env, userId, q.ngnCharge, { refType: "sub_payment", refId: payId, profileId: profile.id, memo: `Plan: ${q.plan.label}` });
+    if (!spent.ok) { await env.DB.prepare("UPDATE subscription_payments SET status = 'failed' WHERE id = ?").bind(payId).run(); return fail(spent.error); }
+    const done = await confirmPayment(env, payId, null, { now });
+    if (!done.ok) { await reverseSpend(env, "sub_payment", payId); return fail("We couldn't switch your plan on, so nothing was taken. Please try again."); }
+    return json({ success: true, method: "wallet", summary: quoteView(q) });
+  }
   if (method === "manual") return json({ success: true, method: "manual", banks, purchase: { id: payId, ref: payId.slice(0, 8).toUpperCase(), ...quoteView(q) } });
 
   const { results: u } = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(userId).all();
@@ -244,7 +253,7 @@ async function checkout(request, env, userId, now = Date.now()) {
 // ---------------------------------------------------------------------
 // Confirming a payment (idempotent: callback, webhook, renewal and admin all end up here)
 // ---------------------------------------------------------------------
-export async function confirmPayment(env, paymentId, authorization = null, { now = Date.now(), fee = 0 } = {}) {
+export async function confirmPayment(env, paymentId, authorization = null, { now = Date.now(), fee = 0, cardSig = null } = {}) {
   const { results } = await env.DB.prepare(
     `SELECT sp.*, s.plan_id, s.billing, s.status AS sub_status, s.auto_renew, s.current_period_end, s.user_id
      FROM subscription_payments sp JOIN subscriptions s ON s.id = sp.subscription_id WHERE sp.id = ?`).bind(paymentId).all();
@@ -252,7 +261,7 @@ export async function confirmPayment(env, paymentId, authorization = null, { now
   const pay = results[0];
   if (pay.status === "confirmed") return { ok: true, already: true };
 
-  const claim = await env.DB.prepare("UPDATE subscription_payments SET status = 'confirmed', confirmed_at = ?, fee_ngn = ? WHERE id = ? AND status IN ('pending','failed')").bind(sqlTime(now), Math.max(0, Math.floor(Number(fee) || 0)), paymentId).run();
+  const claim = await env.DB.prepare("UPDATE subscription_payments SET status = 'confirmed', confirmed_at = ?, fee_ngn = ?, card_sig = COALESCE(?, card_sig) WHERE id = ? AND status IN ('pending','failed')").bind(sqlTime(now), Math.max(0, Math.floor(Number(fee) || 0)), cardSig ? String(cardSig).slice(0, 80) : null, paymentId).run();
   if (!claim.meta || claim.meta.changes !== 1) return { ok: true, already: true };
 
   const S = await getSettings(env), cat = await getCatalog(env);
@@ -281,6 +290,7 @@ export async function confirmPayment(env, paymentId, authorization = null, { now
   await env.DB.prepare("UPDATE profile_plan SET sub_tier_id = ?, sub_ends_at = ?, updated_at = datetime('now') WHERE profile_id = ?")
     .bind(tier, sqlTime(newEnd + S.sub_grace_days * DAY), pay.profile_id).run();
   await applyPlanChange(env, pay.profile_id, { now });
+  try { await creditCommission(env, paymentId, { now }); } catch (e) { console.error("Commission credit failed (the payment itself is confirmed):", e); }
   return { ok: true, periodEnd: sqlTime(newEnd), autoRenew: !!autoRenew };
 }
 
@@ -302,7 +312,7 @@ export async function verifyAndConfirm(env, reference) {
       return { ok: false, reason: "verification_failed" };
     }
     const auth = d.authorization ? { ...d.authorization, email: d.customer && d.customer.email } : null;
-    return await confirmPayment(env, reference, auth, { fee: d.fees });
+    return await confirmPayment(env, reference, auth, { fee: d.fees, cardSig: d.authorization && d.authorization.signature });
   } catch (e) { console.error("Subscription verify error:", e); return { ok: false, reason: "error" }; }
 }
 
@@ -382,13 +392,18 @@ export async function handleSubscriptionWebhook(request, env) {
   if (!sig || sig !== (await hmacSha512Hex(env.PAYSTACK_SECRET_KEY, raw))) return new Response("Invalid signature", { status: 401 });
   let ev; try { ev = JSON.parse(raw); } catch (e) { return new Response("Bad payload", { status: 400 }); }
   if (ev.event === "charge.success" && ev.data && ev.data.reference) await verifyAndConfirm(env, ev.data.reference);
+  if (ev.event === "refund.processed" && ev.data && ev.data.transaction_reference) {
+    const id = String(ev.data.transaction_reference);
+    await env.DB.prepare("UPDATE subscription_payments SET status = 'refunded' WHERE id = ? AND status = 'confirmed'").bind(id).run();
+    await reverseCommission(env, id, "refund (Paystack)", "paystack");
+  }
   return new Response("ok", { status: 200 });
 }
 
 /** One address for Paystack to call. It hands the same message to the tier, boost and subscription handlers; each ignores references that aren't its own. */
 async function unifiedWebhook(request, env) {
   const results = [];
-  for (const h of [tiersWebhook, boostWebhook, handleSubscriptionWebhook]) {
+  for (const h of [tiersWebhook, boostWebhook, handleSubscriptionWebhook, handleTransferWebhook]) {
     try { results.push((await h(request.clone(), env)).status); } catch (e) { console.error("Webhook handler failed:", e); results.push(500); }
   }
   const good = results.some((s) => s === 200);
