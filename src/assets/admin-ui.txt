@@ -1,843 +1,276 @@
 /* =====================================================================
-   BIZIPLEX — studio-app.txt  (served as /studio-app.js)
-   The Studio: one calm place to run your brand. It is a small single-page app, so moving between sections
-   never reloads the page. Every section loads on its own, heals itself (Try again button, automatic retry
-   when your connection returns) and keeps what it already fetched for a minute, so the database is never
-   asked the same thing twice in a row.
-
-   It REUSES what you already have instead of copying it:
-     LiyogOwnerUI   (brands.js)    profile editor, inquiries list, referrals list  (the exact same code as the pen icon)
-     LiyogStudio    (studio-ui.js) add/edit item form, collections manager
-     LiyogBoostUI   (boost-ui.js)  boost sheets, insights, summary
-     LiyogTiersUI   (tiers-ui.js)  upgrade sheet
-   and the endpoints that already exist. The only new endpoints: /api/studio/overview and /api/studio/log.
+   BIZIPLEX — admin-ui.txt  (served as /admin-ui.js, used by the /admin page)
+   Your back-office for plans, payments, countries and prices. Works on a phone.
+   Your admin secret is asked for once, kept only for this browser tab (sessionStorage) and sent as the
+   x-admin-secret header on every call. Nothing here works without it.
    ===================================================================== */
 (function () {
   "use strict";
-  var W = window;
-  var root = document.getElementById("bz-studio");
-  if (!root) return;
-
-  /* ------------------------------ tiny helpers ------------------------------ */
-  var $ = function (s, r) { return (r || document).querySelector(s); };
-  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var root = document.getElementById("bz-admin"); if (!root) return;
+  var KEY = "bz_admin_secret", secret = ""; try { secret = sessionStorage.getItem(KEY) || ""; } catch (e) {}
+  var WO = null;
+  var CFG = null, TAB = "overview", PLANVIEW = "basic", QUERY = "";
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
-  function PU() { return window.LiyogProductUI || {}; }
-  function OW() { return window.LiyogOwnerUI || null; }
-  function ST() { return window.LiyogStudio || null; }
-  function cssUrl(u) { return encodeURI(String(u || "")).replace(/'/g, "%27").replace(/\(/g, "%28").replace(/\)/g, "%29"); }
-  function parseArr(v) { try { var a = JSON.parse(v || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
-  function compact(n) { n = Number(n) || 0; if (n < 1000) return String(n); if (n < 1e6) return (n / 1000).toFixed(n % 1000 >= 100 ? 1 : 0).replace(/\.0$/, "") + "k"; return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "m"; }
-  function cap(s) { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); }
-  function lim(n) { n = Number(n); return n < 0 ? "Unlimited" : String(n); }
-  function debounce(fn, ms) { var t; return function () { var a = arguments, self = this; clearTimeout(t); t = setTimeout(function () { fn.apply(self, a); }, ms); }; }
-  function daysLeft(iso) { var t = new Date(String(iso || "").replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(iso || "") ? "" : "Z")).getTime(); return isNaN(t) ? 1 : Math.max(1, Math.ceil((t - Date.now()) / 86400000)); }
-  function fmtDate(iso) { var d = new Date(String(iso || "").replace(" ", "T") + "Z"); return isNaN(d) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); }
-  function toast(msg, type) { var f = PU().showToast; if (f) f(msg, type || "success"); else try { console.log("[studio]", msg); } catch (e) {} }
-  function copyText(t) {
-    return new Promise(function (res, rej) {
-      function legacy() { try { var a = document.createElement("textarea"); a.value = t; a.setAttribute("readonly", ""); a.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0"; document.body.appendChild(a); a.select(); var ok = document.execCommand && document.execCommand("copy"); a.remove(); ok ? res() : rej(new Error("copy")); } catch (e) { rej(e); } }
-      try { if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(res, legacy); else legacy(); } catch (e) { legacy(); }
+  function $(s, r) { return (r || document).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+  function fdate(s) { if (!s) return "-"; var d = new Date(String(s).replace(" ", "T") + "Z"); return isNaN(d) ? "-" : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); }
+  function money(minor, cur) { return (cur || "") + " " + (Number(minor) / 100).toLocaleString(); }
+
+  var css = document.createElement("style");
+  css.textContent = "#bz-admin{max-width:960px;margin:0 auto;padding:16px 14px 70px}#bz-admin h1{font-size:24px;margin:6px 0 2px}#bz-admin h2{font-size:18px;margin:22px 0 8px}#bz-admin .sub{color:#68757F;margin:0 0 14px;font-size:14px}" +
+    "#bz-admin .tabs{display:flex;gap:6px;overflow-x:auto;margin:10px -14px 14px;padding:0 14px 6px}#bz-admin .tabs button{flex:0 0 auto;min-height:42px;padding:0 16px;border-radius:999px;border:1px solid #cdd6d1;background:transparent;color:inherit;font:700 14px system-ui;cursor:pointer;position:relative}#bz-admin .tabs button.on{background:#00A94F;border-color:#00A94F;color:#fff}#bz-admin .dot{position:absolute;top:-4px;right:-2px;min-width:20px;height:20px;border-radius:10px;background:#D93025;color:#fff;font:800 11px/20px system-ui;text-align:center;padding:0 5px}" +
+    "#bz-admin .card{background:#fff;color:#0F1419;border:1px solid #E2E8E5;border-radius:18px;padding:14px;margin:0 0 12px}@media(prefers-color-scheme:dark){#bz-admin .card{background:#161B1F;color:#E8ECEF;border-color:#2A3238}}" +
+    "#bz-admin label{display:block;font-weight:700;font-size:14px;margin:0 0 6px}#bz-admin .hint{font-weight:500;color:#68757F;font-size:12.5px;margin-top:3px}" +
+    "#bz-admin input,#bz-admin select,#bz-admin textarea{width:100%;min-height:44px;padding:0 12px;border-radius:12px;border:1.5px solid #cdd6d1;background:transparent;color:inherit;font:500 16px system-ui}#bz-admin textarea{padding:10px 12px;min-height:84px}" +
+    "#bz-admin .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}#bz-admin .row>*{min-width:0}#bz-admin .btn{flex:0 0 auto;min-height:44px;padding:0 18px;border:0;border-radius:999px;background:#00A94F;color:#fff;font:800 14px system-ui;cursor:pointer}#bz-admin .btn.sm{min-height:36px;padding:0 14px;font-size:13px}#bz-admin .btn.ghost{background:transparent;color:inherit;border:1.5px solid #cdd6d1}#bz-admin .btn.red{background:#D93025}#bz-admin .btn.gold{background:#FFB900;color:#1a1400}" +
+    "#bz-admin .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}#bz-admin .stat{padding:12px;border-radius:16px;border:1px solid #E2E8E5}#bz-admin .stat b{display:block;font-size:24px}#bz-admin table{width:100%;border-collapse:collapse;font-size:14px}#bz-admin td,#bz-admin th{padding:6px 4px;text-align:left;border-bottom:1px solid #E2E8E5;vertical-align:middle}#bz-admin td input{min-height:38px;font-size:15px}" +
+    "#bz-admin .item{padding:12px 0;border-bottom:1px solid #E2E8E5}#bz-admin .item:last-child{border-bottom:0}#bz-admin .item small{display:block;color:#68757F;font-size:12.5px}#bz-admin .pill{display:inline-block;padding:2px 9px;border-radius:999px;background:#eef2ef;color:#33413a;font:700 12px system-ui;margin-right:4px}#bz-admin .pill.g{background:#d7f3e3;color:#00662F}#bz-admin .pill.o{background:#ffe9c7;color:#8a5200}#bz-admin .pill.r{background:#ffdcd8;color:#a31f14}" +
+    "#bz-admin .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0F1419;color:#fff;padding:12px 18px;border-radius:14px;font-weight:700;z-index:9;max-width:90vw}#bz-admin .toast.err{background:#D93025}.wrap{overflow-x:auto}";
+  document.head.appendChild(css);
+
+  function toast(m, err) { var t = document.createElement("div"); t.className = "toast" + (err ? " err" : ""); t.textContent = m; root.appendChild(t); setTimeout(function () { t.remove(); }, 3400); }
+  function api(method, url, body) {
+    return fetch(url, { method: method, headers: Object.assign({ "x-admin-secret": secret }, body ? { "content-type": "application/json" } : {}), body: body ? JSON.stringify(body) : undefined })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || "Something went wrong (" + r.status + ")"); e.status = r.status; throw e; } return d; }); });
+  }
+  function act(btn, p, okMsg, after) { btn.disabled = true; p.then(function (d) { toast(okMsg || "Done."); if (after) after(d); }).catch(function (e) { toast(e.message, true); }).then(function () { btn.disabled = false; }); }
+
+  function login(msg) {
+    root.innerHTML = '<h1>Admin</h1><p class="sub">Enter your admin secret to continue.</p>' + (msg ? '<p style="color:#D93025;font-weight:700">' + esc(msg) + "</p>" : "") +
+      '<div class="card"><label for="sec">Admin secret</label><input id="sec" type="password" autocomplete="current-password"><div style="height:10px"></div><button class="btn" id="go" style="width:100%">Open</button></div>';
+    function go() { secret = $("#sec").value.trim(); try { sessionStorage.setItem(KEY, secret); } catch (e) {} load(); }
+    $("#go").addEventListener("click", go); $("#sec").addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
+  }
+  function load() {
+    root.innerHTML = '<p class="sub" style="padding:20px">Loading…</p>';
+    api("GET", "/api/admin/plans-config").then(function (d) { CFG = d; return api("GET", "/api/admin/wallet-overview").then(function (w) { WO = w; CFG.openPayouts = (w.openPayouts && w.openPayouts.count) || 0; }, function () { WO = null; CFG.openPayouts = 0; }); }).then(function () { draw(); }).catch(function (e) {
+      if (e.status === 401) { try { sessionStorage.removeItem(KEY); } catch (x) {} login("That secret wasn't accepted."); }
+      else { root.innerHTML = '<p class="card">' + esc(e.message) + '</p><button class="btn" id="re">Try again</button>'; $("#re").addEventListener("click", load); }
     });
   }
-  function shareLink(url, title, text) {
-    var viaCopy = function () { return copyText(url).then(function () { toast("Link copied!"); }, function () { window.prompt("Copy this link", url); }); };
-    if (navigator.share) return navigator.share({ title: title, text: text, url: url }).catch(function (e) { if (e && e.name === "AbortError") return; return viaCopy(); });
-    return viaCopy();
+
+  function draw() {
+    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
+    root.innerHTML = '<h1>Admin</h1><p class="sub">Plans, payments, countries and prices. Changes save as you go.</p><div class="tabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (t[0] === TAB ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="dot">' + t[2] + "</span>" : "") + "</button>"; }).join("") + '</div><div id="pane"></div>';
+    $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; draw(); }); });
+    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
+  }
+  function planOptions(withNone, sel) { return (withNone ? '<option value="">none</option>' : "") + CFG.plans.map(function (p) { return '<option value="' + p.plan_id + '"' + (p.plan_id === sel ? " selected" : "") + ">" + esc(p.label) + (p.legacy_tier_id ? "" : " (no tier link)") + "</option>"; }).join(""); }
+
+  /* ---- Overview ---- */
+  function overview(pane) {
+    var s = CFG.stats;
+    pane.innerHTML = (s ? '<div class="stats"><div class="stat"><b>' + s.activeSubscriptions + '</b>paying plans</div><div class="stat"><b>' + s.pastDue + '</b>payment problems</div><div class="stat"><b>' + s.activeTrials + '</b>trials running</div><div class="stat"><b>' + CFG.pendingPayments + '</b>payments waiting for you</div><div class="stat"><b>' + CFG.paused + '</b>paused plans</div><div class="stat"><b>' + s.hiddenItems + '</b>items hidden by plans</div></div>' : '<div class="card">The plan tables are not in the database yet. Run the migrations first.</div>') +
+      '<h2>Brands on each plan</h2><div class="card">' + CFG.plans.map(function (p) { return '<span class="pill g">' + esc(p.label) + ": " + (CFG.planCounts[p.plan_id] || 0) + "</span>"; }).join("") + '</div>' +
+      '<h2>Give a brand a plan</h2><div class="card"><label for="gs">Brand link (the part after /b/)</label><input id="gs" placeholder="e.g. liyog-medics" autocapitalize="none"><div style="height:10px"></div><label for="gp">Plan</label><select id="gp">' + planOptions(true) + '</select><div class="hint">Choose "none" to take a gifted plan away.</div><div style="height:10px"></div><label for="gd">For how many days? (empty = for good)</label><input id="gd" inputmode="numeric" placeholder="e.g. 30"><div style="height:12px"></div><div class="row"><button class="btn" id="gg">Give plan</button><button class="btn ghost" id="gr">Re-check this brand</button></div></div>' +
+      '<div class="card"><b>Paystack webhook</b><div class="hint">In Paystack, set the webhook URL to <b>' + esc(location.origin) + '/api/paystack/webhook</b>. It handles plans, boosts and the old upgrades together.</div></div>';
+    function slug() { var v = $("#gs").value.trim().toLowerCase(); if (!v) toast("Type the brand link first.", true); return v; }
+    $("#gg").addEventListener("click", function (e) { var sl = slug(); if (sl) act(e.currentTarget, api("POST", "/api/admin/grant", { slug: sl, plan_id: $("#gp").value, days: $("#gd").value.trim() }), "Done."); });
+    $("#gr").addEventListener("click", function (e) { var sl = slug(); if (sl) act(e.currentTarget, api("POST", "/api/admin/recheck", { slug: sl }), "Checked."); });
   }
 
-  /* ------------------------------ icons ------------------------------ */
-  var P = {
-    home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
-    items: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
-    collections: '<path d="M12 3 2 8l10 5 10-5-10-5z"/><path d="m2 13 10 5 10-5"/>',
-    boost: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
-    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
-    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-    spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
-    gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/>',
-    plan: '<path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>',
-    back: '<path d="M15 18l-6-6 6-6"/>',
-    chev: '<path d="M9 18l6-6-6-6"/>',
-    refresh: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
-    ext: '<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>',
-    eye: '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>',
-    heart: '<path d="M12 21s-6.7-4.35-9.3-8.2C1.1 10.5 1.6 7.4 4 5.9c2.1-1.3 4.7-.7 6.2 1.1L12 9l1.8-2c1.5-1.8 4.1-2.4 6.2-1.1 2.4 1.5 2.9 4.6 1.3 6.9C18.7 16.65 12 21 12 21z"/>',
-    star: '<path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/>',
-    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
-    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>',
-    link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
-    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.6 15.4 6.4M8.6 13.4l6.8 4.2"/>',
-    check: '<path d="M20 6 9 17l-5-5"/>',
-    alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v5M12 16h.01"/>',
-    wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/>',
-    lock: '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-    users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>'
-  };
-  function ic(n, size) { var s = size || 22; return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (P[n] || "") + "</svg>"; }
-
-  /* ------------------------------ state, cache, network ------------------------------ */
-  var S = { user: null, brands: [], p: null, stats: null, plan: null, slug: null, page: "home", token: 0, cleanup: null, dirty: false, errored: false, boostMap: {}, framed: false };
-  var cache = {};
-  function cget(k, ttl) { var c = cache[k]; return c && Date.now() - c.t < (ttl || 60000) ? c.v : null; }
-  function cset(k, v) { cache[k] = { t: Date.now(), v: v }; return v; }
-  function bust(prefix) { Object.keys(cache).forEach(function (k) { if (k.indexOf(prefix) === 0) delete cache[k]; }); }
-
-  function api(method, url, body, opt) {
-    opt = opt || {};
-    var ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, opt.timeout || 14000);
-    return fetch(url, { method: method, credentials: "include", signal: ctl ? ctl.signal : undefined, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) {
-        return r.text().then(function (t) {
-          var d = {}; try { d = t ? JSON.parse(t) : {}; } catch (e) {}
-          if (!r.ok) { var er = new Error(d.error || ("Something went wrong (code " + r.status + (r.status === 404 ? " at " + url : "") + "). Please try again.")); er.status = r.status; er.data = d; throw er; }
-          return d;
+  /* ---- Payments waiting + recent ---- */
+  function payments(pane) {
+    pane.innerHTML = '<p class="sub">Transfers and bank payments that need you. Match the reference to the narration or the receipt you got on WhatsApp, then confirm.</p><div class="card" id="pend">Loading…</div><h2>Recent payments</h2><div class="card" id="rec">Loading…</div>';
+    function row(p, actions) { return '<div class="item"><b>' + esc(p.business_name) + '</b> <span class="pill ' + (p.status === "confirmed" ? "g" : p.status === "failed" ? "r" : "o") + '">' + esc(p.status) + '</span><span class="pill">' + esc(p.method) + '</span><span class="pill">' + esc(p.plan_id) + " " + esc(p.billing) + '</span><small>Reference <b>' + esc(p.ref) + "</b> · " + money(p.ngn_charge_amount, "NGN") + (p.credit_ngn ? " (credit " + money(p.credit_ngn, "NGN") + ")" : "") + " · started " + fdate(p.created_at) + (p.confirmed_at ? " · paid " + fdate(p.confirmed_at) : "") + " · plan ends " + fdate(p.current_period_end) + "</small>" + (actions || "") + "</div>"; }
+    api("GET", "/api/admin/payments?status=pending").then(function (d) {
+      $("#pend").innerHTML = d.payments.length ? d.payments.map(function (p) { return row(p, '<div class="row" style="margin-top:8px"><button class="btn sm" data-ok="' + p.id + '">Confirm paid</button><button class="btn sm red" data-no="' + p.id + '">Reject</button></div>'); }).join("") : "Nothing is waiting for you.";
+      $$("[data-ok]", pane).forEach(function (b) { b.addEventListener("click", function () { if (confirm("Confirm this payment? The plan turns on straight away.")) act(b, api("POST", "/api/admin/payment", { id: b.dataset.ok, action: "confirm" }), "Confirmed. The plan is on.", load); }); });
+      $$("[data-no]", pane).forEach(function (b) { b.addEventListener("click", function () { if (confirm("Reject this payment?")) act(b, api("POST", "/api/admin/payment", { id: b.dataset.no, action: "reject" }), "Rejected.", load); }); });
+    }).catch(function (e) { $("#pend").textContent = e.message; });
+    api("GET", "/api/admin/payments?status=all&limit=30").then(function (d) { $("#rec").innerHTML = d.payments.length ? d.payments.map(function (p) { return row(p, p.status === "confirmed" ? '<div class="row" style="margin-top:8px"><button class="btn sm ghost" data-rf="' + p.id + '" data-slug="' + esc(p.slug) + '">Refund</button></div>' : ""); }).join("") : "No payments yet.";
+      $$("[data-rf]", pane).forEach(function (b) { b.addEventListener("click", function () {
+        var why = prompt("Refund this payment: why? (this takes the partner's commission back)"); if (why === null) return;
+        act(b, api("POST", "/api/admin/payment-reverse", { id: b.dataset.rf, reason: why }), "Marked refunded. The commission was taken back.", function () {
+          if (confirm("Also remove this brand's plan now?")) api("POST", "/api/admin/plan-action", { slug: b.dataset.slug, action: "revoke" }).then(function () { toast("Plan removed."); load(); }).catch(function (e) { toast(e.message, true); }); else load();
         });
-      })
-      .catch(function (e) {
-        if (e && e.name === "AbortError") { var te = new Error("This is taking too long. Please check your connection and try again."); te.code = "timeout"; throw te; }
-        if (e instanceof TypeError) { var ne = new Error("You seem to be offline. Please check your connection."); ne.code = "network"; throw ne; }
-        throw e;
-      })
-      .then(function (v) { clearTimeout(timer); return v; }, function (e) { clearTimeout(timer); throw e; });
-  }
-  var inflight = {};
-  /** Cached GET: the same request is never repeated while a copy is fresh or already on its way. */
-  function getJson(url, ttl) {
-    var hit = cget("g:" + url, ttl); if (hit) return Promise.resolve(hit);
-    if (inflight[url]) return inflight[url];
-    var pr = api("GET", url).then(function (d) { delete inflight[url]; return cset("g:" + url, d); }, function (e) { delete inflight[url]; throw e; });
-    inflight[url] = pr; return pr;
-  }
-  var reported = 0;
-  function report(where, err) {
-    try {
-      console.error("[studio]", where, err);
-      if (reported >= 5) return; reported++;
-      var body = JSON.stringify({ w: where, m: String(err && err.message || err).slice(0, 200), s: err && err.status || 0, u: location.pathname });
-      if (navigator.sendBeacon) navigator.sendBeacon("/api/studio/log", new Blob([body], { type: "application/json" }));
-    } catch (e) {}
+      }); }); }).catch(function (e) { $("#rec").textContent = e.message; });
   }
 
-  /* ------------------------------ routes ------------------------------ */
-  var NAV = [
-    { id: "home", label: "Home", icon: "home" },
-    { id: "board", label: "For you", icon: "spark", badge: function () { return boardCount(); } },
-    { id: "items", label: "My items", icon: "items", badge: function () { var s = S.stats; return s ? s.products + s.services : null; } },
-    { id: "collections", label: "Collections", icon: "collections", badge: function () { return S.stats ? S.stats.collections : null; } },
-    { id: "boost", label: "Boost", icon: "boost", badge: function () { return S.stats && S.stats.activeBoosts ? S.stats.activeBoosts : null; } },
-    { id: "profile", label: "Edit profile", icon: "edit" },
-    { id: "inquiries", label: "Inquiries", icon: "chat", badge: function () { return S.stats && S.stats.inquiries ? S.stats.inquiries : null; } },
-    { id: "earn", label: "Earn", icon: "gift" },
-    { id: "plan", label: "Plan", icon: "plan" }
-  ];
-  function pageMeta(id) { return NAV.filter(function (n) { return n.id === id; })[0] || NAV[0]; }
-  function parsePath() {
-    var parts = location.pathname.replace(/\/+$/, "").split("/");
-    var slug = parts[2] ? decodeURIComponent(parts[2]) : null, page = parts[3] || "home";
-    if (page === "referrals") page = "earn";
-    if (!NAV.some(function (n) { return n.id === page; })) page = "home";
-    return { slug: slug, page: page };
-  }
-  function pathFor(page, slug) { return "/studio/" + encodeURIComponent(slug || S.slug) + (page === "home" ? "" : "/" + page); }
-  function go(page) {
-    if (S.dirty && !window.confirm("You have changes that aren't saved. Leave without saving?")) return;
-    S.dirty = false;
-    var path = pathFor(page);
-    if (location.pathname !== path) history.pushState({}, "", path);
-    render(true);
-  }
 
-  /* ------------------------------ overview (who am I, which brand) ------------------------------ */
-  function ssKey(slug) { return "bz_st_ov:" + slug; }
-  function readSS(slug) { try { var v = JSON.parse(sessionStorage.getItem(ssKey(slug)) || "null"); return v && Date.now() - v.t < 300000 ? v.d : null; } catch (e) { return null; } }
-  function writeSS(slug, d) { try { sessionStorage.setItem(ssKey(slug), JSON.stringify({ t: Date.now(), d: d })); } catch (e) {} }
-  function apply(d) {
-    S.user = d.user || S.user; S.brands = d.brands || S.brands;
-    if (d.profile) { S.p = d.profile; S.stats = d.stats; S.plan = d.plan; S.ps = d.planStatus || null; }
-  }
-  function loadOverview(slug) {
-    return api("GET", "/api/studio/overview" + (slug ? "?slug=" + encodeURIComponent(slug) : "")).then(function (d) { if (slug && d.profile) writeSS(slug, d); return d; });
-  }
-  /** After something changes: fetch fresh numbers quietly and update the menu (and Home) without a flash. */
-  var refreshing = false;
-  function refreshQuietly() {
-    if (refreshing || !S.slug) return; refreshing = true;
-    loadOverview(S.slug).then(function (d) { apply(d); renderSide(); renderTop(); if (S.page === "home" && !S.dirty) mountPage("home"); })
-      .catch(function (e) { report("refresh", e); }).then(function () { refreshing = false; });
-  }
-
-  /* ------------------------------ boot ------------------------------ */
-  function boot() {
-    var r = parsePath(); S.slug = r.slug; S.page = r.page;
-    var cached = S.slug ? readSS(S.slug) : null;
-    if (cached) { apply(cached); startApp(); }
-    loadOverview(S.slug).then(function (d) {
-      apply(d);
-      if (!S.slug) {
-        if (d.brands.length === 1) { S.slug = d.brands[0].slug; history.replaceState({}, "", pathFor("home")); return loadOverview(S.slug).then(function (d2) { apply(d2); startApp(); }); }
-        return d.brands.length ? screenPicker(d.brands) : screenNoBrand();
-      }
-      if (!d.profile) return screenNotYours(d.brands);
-      if (cached) { renderSide(); renderTop(); if (S.page === "home") mountPage("home"); } else startApp();
-    }).catch(function (e) {
-      if (e && e.status === 401) return screenSignedOut();
-      report("boot", e);
-      if (!cached) screenError(e);
-    });
-  }
-
-  /* ------------------------------ screens before the app ------------------------------ */
-  function bigScreen(iconName, title, body, actionsHtml) {
-    root.dataset.state = "screen"; S.framed = false;
-    root.innerHTML = '<div class="bz-st-screen"><div class="bz-st-screen-ic">' + ic(iconName, 34) + "</div><h1>" + esc(title) + "</h1><p>" + body + '</p><div class="bz-st-screen-acts">' + (actionsHtml || "") + "</div></div>";
-  }
-  function screenSignedOut() { bigScreen("lock", "Sign in to open your Studio", "Your Studio is where you add items, edit your profile and boost your brand. Sign in with Google to continue.", '<a class="bz-st-btn bz-st-btn-primary" href="/join">Sign in</a>'); }
-  function screenNoBrand() { bigScreen("plus", "Create your brand profile", "You don't have a brand profile yet. It's free and takes a minute.", '<a class="bz-st-btn bz-st-btn-primary" href="/join">Create my profile</a>'); }
-  function screenError(e) { bigScreen("wifi", "We couldn't open your Studio", esc(e && e.message || "Please check your connection."), '<button type="button" class="bz-st-btn bz-st-btn-primary" data-act="reload">Try again</button>'); }
-  function brandCards(brands) {
-    return '<div class="bz-st-pick">' + brands.map(function (b) {
-      return '<a class="bz-st-pick-card" href="/studio/' + encodeURIComponent(b.slug) + '">' + (b.logo_url ? '<img src="' + esc(b.logo_url) + '" alt="" width="44" height="44">' : '<span class="bz-st-pick-ph">' + esc((b.business_name || "?").charAt(0).toUpperCase()) + "</span>") + "<strong>" + esc(b.business_name) + "</strong><small>/b/" + esc(b.slug) + "</small>" + ic("chev", 18) + "</a>";
-    }).join("") + "</div>";
-  }
-  function screenPicker(brands) { root.dataset.state = "screen"; root.innerHTML = '<div class="bz-st-screen"><h1>Which brand do you want to manage?</h1>' + brandCards(brands) + "</div>"; }
-  function screenNotYours(brands) { root.dataset.state = "screen"; root.innerHTML = '<div class="bz-st-screen"><div class="bz-st-screen-ic">' + ic("alert", 34) + "</div><h1>That brand isn't in your account</h1><p>Pick one of your own brands:</p>" + (brands.length ? brandCards(brands) : '<a class="bz-st-btn bz-st-btn-primary" href="/join">Create my profile</a>') + "</div>"; }
-
-  /* ------------------------------ the frame (menu, top bar, view) ------------------------------ */
-  function startApp() {
-    root.dataset.state = "ready";
-    if (!S.framed) {
-      root.innerHTML =
-        '<div class="bz-st-net" id="st-net" role="status" hidden>' + ic("wifi", 18) + "<span>You're offline. We'll reconnect automatically.</span></div>" +
-        '<div class="bz-st-app"><aside class="bz-st-side" id="st-side" aria-label="Studio menu"></aside><div class="bz-st-main">' +
-        '<header class="bz-st-top" id="st-top"></header><nav class="bz-st-chips" id="st-chips" aria-label="Studio sections"></nav>' +
-        '<div class="bz-st-view" id="st-view" tabindex="-1"></div></div></div>' +
-        '<button type="button" class="bz-st-fab" id="st-fab" data-act="add" hidden aria-label="Add a product or service">' + ic("plus", 22) + "<span>Add</span></button>";
-      S.framed = true;
-    }
-    renderSide(); render(false);
-  }
-  function brandInitial() { return esc(((S.p && S.p.business_name) || "?").charAt(0).toUpperCase()); }
-  function planName() { if (S.ps && S.ps.planLabel) return S.ps.planLabel; var id = S.plan && S.plan.planId; return id ? cap(id) : "Free"; }
-
-  function renderSide() {
-    var side = $("#st-side"); if (!side || !S.p) return;
-    var p = S.p, multi = S.brands.length > 1;
-    side.innerHTML =
-      '<div class="bz-st-side-brand">' + (p.logo_url ? '<img src="' + esc(p.logo_url) + '" alt="" width="48" height="48">' : '<span class="bz-st-side-ph">' + brandInitial() + "</span>") +
-      '<div class="bz-st-side-name"><strong>' + esc(p.business_name) + "</strong><small>" + esc(planName()) + " plan</small></div></div>" +
-      (multi ? '<label class="bz-st-switch"><span>Switch brand</span><select data-switch>' + S.brands.map(function (b) { return '<option value="' + esc(b.slug) + '"' + (b.slug === S.slug ? " selected" : "") + ">" + esc(b.business_name) + "</option>"; }).join("") + "</select></label>" : "") +
-      '<nav class="bz-st-nav" aria-label="Studio">' + NAV.map(function (n) {
-        var b = n.badge ? n.badge() : null;
-        return '<a class="bz-st-nav-a' + (n.id === S.page ? " is-active" : "") + '" href="' + pathFor(n.id) + '" data-go="' + n.id + '"' + (n.id === S.page ? ' aria-current="page"' : "") + ">" + ic(n.icon, 20) + "<span>" + n.label + "</span>" + (b ? '<em class="bz-st-badge">' + compact(b) + "</em>" : "") + "</a>";
-      }).join("") + "</nav>" +
-      '<a class="bz-st-side-view" href="/b/' + encodeURIComponent(p.slug) + '">' + ic("ext", 18) + "<span>View my public page</span></a>";
-  }
-
-  function renderTop() {
-    var top = $("#st-top"), chips = $("#st-chips"); if (!top || !S.p) return;
-    var m = pageMeta(S.page), home = S.page === "home";
-    top.innerHTML =
-      (home ? "" : '<button type="button" class="bz-st-icon-btn bz-st-back" data-go="home" aria-label="Back to Studio home">' + ic("back", 22) + "</button>") +
-      '<div class="bz-st-top-t"><span class="bz-st-eyebrow">' + esc(S.p.business_name) + " · Studio</span><h1 id=\"st-h1\" tabindex=\"-1\">" + (home ? esc(greeting()) : esc(m.label)) + "</h1></div>" +
-      '<div class="bz-st-top-acts">' + (home ? "" : '<button type="button" class="bz-st-icon-btn" data-act="refresh" aria-label="Refresh this section" title="Refresh">' + ic("refresh", 20) + "</button>") +
-      '<a class="bz-st-icon-btn" href="/b/' + encodeURIComponent(S.p.slug) + '" aria-label="View my public page" title="View my public page">' + ic("ext", 20) + "</a></div>";
-    if (chips) {
-      chips.hidden = home;
-      chips.innerHTML = NAV.filter(function (n) { return n.id !== "home"; }).map(function (n) {
-        return '<a class="bz-st-chip' + (n.id === S.page ? " is-active" : "") + '" href="' + pathFor(n.id) + '" data-go="' + n.id + '">' + n.label + "</a>";
-      }).join("");
-      var act = $(".bz-st-chip.is-active", chips); if (act && act.scrollIntoView) { try { act.scrollIntoView({ inline: "center", block: "nearest" }); } catch (e) {} }
-    }
-    document.title = (home ? "Studio" : m.label) + " · " + S.p.business_name + " | BiziPlex";
-  }
-
-  function render(focus) {
-    var r = parsePath();
-    if (r.slug && S.slug && r.slug.toLowerCase() !== S.slug.toLowerCase()) { location.reload(); return; }
-    S.page = r.page; renderSide(); renderTop();
-    var fab = $("#st-fab"); if (fab) fab.hidden = S.page !== "items";
-    mountPage(S.page);
-    if (!S.payChecked) { S.payChecked = true; handlePayReturn(); }
-    if (focus) { window.scrollTo(0, 0); var h = $("#st-h1"); if (h && h.focus) try { h.focus({ preventScroll: true }); } catch (e) {} }
-  }
-
-  /* ------------------------------ mounting a section (with self-healing) ------------------------------ */
-  function skeleton(id) {
-    var line = '<div class="bz-st-sk" style="height:18px;width:55%"></div>';
-    if (id === "home") return '<div class="bz-st-sk bz-st-sk-hero"></div><div class="bz-st-sk-row"><div class="bz-st-sk"></div><div class="bz-st-sk"></div><div class="bz-st-sk"></div></div><div class="bz-st-sk-tiles"><div class="bz-st-sk"></div><div class="bz-st-sk"></div><div class="bz-st-sk"></div><div class="bz-st-sk"></div></div>';
-    if (id === "items") return '<div class="bz-st-sk" style="height:96px;margin-bottom:12px"></div>' + [1, 2, 3, 4].map(function () { return '<div class="bz-st-sk" style="height:104px;margin-bottom:10px"></div>'; }).join("");
-    return '<div class="bz-st-card">' + line + '<div class="bz-st-sk" style="height:14px;margin-top:12px"></div><div class="bz-st-sk" style="height:14px;width:80%;margin-top:8px"></div><div class="bz-st-sk" style="height:120px;margin-top:16px"></div></div>';
-  }
-  function errorCard(e) {
-    var off = e && (e.code === "network" || e.code === "timeout");
-    return '<div class="bz-st-card bz-st-error" role="alert"><div class="bz-st-screen-ic">' + ic(off ? "wifi" : "alert", 30) + "</div><h3>" + (off ? "Connection trouble" : "This section didn't load") + "</h3><p>" + esc(e && e.message || "Something went wrong.") + '</p><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="retry">Try again</button></div>';
-  }
-  function mountPage(id) {
-    var tok = ++S.token, view = $("#st-view"); if (!view || !S.p) return;
-    if (S.cleanup) { try { S.cleanup(); } catch (e) {} S.cleanup = null; }
-    S.errored = false; view.innerHTML = skeleton(id);
-    var c = { stale: function () { return tok !== S.token; }, setCleanup: function (f) { if (tok === S.token) S.cleanup = f; } };
-    Promise.resolve().then(function () { return PAGES[id](view, c); }).catch(function (e) {
-      if (tok !== S.token) return;
-      S.errored = true; report(id, e);
-      if (e && e.status === 401) { screenSignedOut(); return; }
-      view.innerHTML = errorCard(e);
-    });
-  }
-  var lastRefresh = 0;
-  function refreshPage() {
-    if (Date.now() - lastRefresh < 2000) return; lastRefresh = Date.now();
-    bust("g:"); bust("items:"); bust("boost:"); mountPage(S.page);
-    if (S.page === "home") refreshQuietly();
-  }
-
-  /* ------------------------------ PAGES ------------------------------ */
-
-  /* ------------------------------ plan: trial, reminders, hidden items ------------------------------ */
-  function greeting() {
-    var h = new Date().getHours(), first = String((S.user && S.user.name) || "").trim().split(/\s+/)[0] || "";
-    var hi = h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 17 ? "Good afternoon" : h >= 17 && h < 21 ? "Good evening" : "Working late";
-    return hi + (first ? ", " + first : "");
-  }
-  function alertHtml() {
-    var ps = S.ps; if (!ps || !ps.reminder) return "";
-    var n = ps.hidden || 0, d = ps.trial.daysLeft, label = ps.trial.planLabel || "Premium", v = ps.trial.viewsGained || 0, m;
-    if (ps.reminder === "trial_soon") m = ["gold", "Your free trial ends in " + d + " day" + (d === 1 ? "" : "s"), (v ? v + " new people visited your page since you started. " : "") + "Keep " + label + " to keep everything you added.", "Keep my plan"];
-    else if (ps.reminder === "trial_last") m = ["warn", "Last day of your free trial", "After today, items above your free limit are hidden. Nothing is deleted. Choose a plan to keep them showing.", "Choose a plan"];
-    else if (ps.reminder === "trial_ended") m = ["warn", n + " of your items are hidden", "Your free trial has ended. Nothing was deleted. Choose a plan and they come back straight away.", "Show them again"];
-    else if (ps.reminder === "items_hidden") m = ["warn", n + " of your items are hidden", "Your plan doesn't cover them right now. Nothing was deleted. Choose a plan and they come back straight away.", "Show them again"];
-    else if (ps.reminder === "payment_failed") m = ["warn", "We couldn't renew your plan", "Please pay again to keep it. Your plan stays on for " + (ps.graceDays || 0) + " more days.", "Pay now"];
-    else return "";
-    return '<section class="bz-st-alert bz-st-alert-' + m[0] + '"><strong>' + esc(m[1]) + "</strong><p>" + esc(m[2]) + '</p><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-act="upgrade">' + esc(m[3]) + "</button></section>";
-  }
-  function planCardHtml() {
-    var ps = S.ps; if (!ps) return "";
-    var a = alertHtml(); if (a) return a;
-    if (ps.trial.eligible) return '<section class="bz-st-card bz-st-trial"><div><strong>Try ' + esc(ps.trial.planLabel || "Premium") + " free for " + ps.trial.days + ' days</strong><p>No card needed. See what more items, more photos and video can do for your brand.</p></div><button type="button" class="bz-st-btn bz-st-btn-gold" data-act="trial">Start free trial</button></section>';
-    if (ps.trial.active) return '<section class="bz-st-card bz-st-trial"><div><strong>' + esc(ps.trial.planLabel || "Premium") + " trial: " + ps.trial.daysLeft + " day" + (ps.trial.daysLeft === 1 ? "" : "s") + ' left</strong><p>Enjoy everything your trial gives you. Pick a plan any time to keep it.</p></div><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="upgrade">See plans</button></section>';
-    return "";
-  }
-  function loadHidden(view, c) {
-    var box = $("#it-hidden", view); if (!box || !S.ps || !(S.ps.hidden > 0)) return;
-    api("GET", "/api/studio/hidden?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) {
-      if (c.stale()) return;
-      var items = d.items || []; if (!items.length) { box.innerHTML = ""; return; }
-      box.innerHTML = '<h2 class="bz-st-h2">Hidden until you choose a plan</h2><p class="bz-st-note">These are safe. Nothing was deleted. When you choose a plan, they come back by themselves.</p><div class="bz-it-list">' + items.map(function (x) {
-        return '<article class="bz-it bz-it-hidden" data-hid="' + esc(x.id) + '"><span class="bz-it-img">' + (x.image_url ? '<img class="bz-img" src="' + esc(x.image_url) + '" alt="" loading="lazy" width="80" height="80">' : '<span class="bz-it-ph">' + ic("items", 26) + "</span>") + '</span><div class="bz-it-body"><h3 class="bz-it-name">' + esc(x.name) + '</h3><div class="bz-it-chips"><span class="bz-st-pill warn">Hidden</span></div><div class="bz-it-price">' + (x.price_display ? esc(x.price_display) : "") + '</div></div><div class="bz-it-acts"><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-act="upgrade">Show again</button><button type="button" class="bz-st-icon-btn bz-st-icon-sm bz-danger" data-hdel="' + esc(x.id) + '" aria-label="Delete for good">' + ic("trash", 16) + "</button></div></article>";
-      }).join("") + "</div>";
-      box.onclick = function (e) {
-        var b = e.target.closest("[data-hdel]"); if (!b) return;
-        if (!window.confirm("Delete this item for good? This can't be undone.")) return;
-        b.disabled = true;
-        api("POST", "/api/studio/hidden/delete", { profile_id: S.p.id, product_id: b.dataset.hdel }).then(function () { toast("Deleted."); refreshQuietly(); mountPage("items"); }).catch(function (er) { toast(er.message, "error"); b.disabled = false; });
-      };
-    }).catch(function () { box.innerHTML = ""; });
-  }
-  function handlePayReturn() {
-    try {
-      var q = new URLSearchParams(location.search), r = q.get("pay"); if (!r) return;
-      q.delete("pay"); history.replaceState({}, "", location.pathname + (q.toString() ? "?" + q.toString() : ""));
-      if (r === "success") { toast("Payment received. Your plan is on!"); if (W.LiyogStudioHooks) W.LiyogStudioHooks.afterPlanChange(); }
-      else if (r === "pending") toast("We are waiting for your transfer. Your plan turns on by itself as soon as it arrives.");
-      else toast("We couldn't confirm that payment. If money left your account, please message us on WhatsApp.", "error");
-    } catch (e) { /* cosmetic */ }
-  }
-
-  var PAGES = {};
-
-  /* ---- Home ---- */
-  PAGES.home = function (view) {
-    var p = S.p, st = S.stats || {}, live = p.moderation_status === "approved";
-    var photos = parseArr(p.store_photos);
-    var todo = [
-      [!!p.logo_url, "Add your logo"], [!!p.cover_url, "Add a cover photo"], [!!p.tagline, "Write a short tagline"], [!!p.bio_html, "Tell your brand story"],
-      [photos.length > 0, "Add photos to your gallery"], [!!(p.whatsapp_number || p.phone_number), "Add a WhatsApp or phone number"], [!!(p.store_city || p.store_address || p.map_address), "Say where you are"]
-    ];
-    var done = todo.filter(function (t) { return t[0]; }).length, pct = Math.round(done / todo.length * 100);
-    var next = todo.filter(function (t) { return !t[0]; })[0];
-    var items = (st.products || 0) + (st.services || 0);
-    var tiles = [
-      { id: "items", label: "My items", sub: items + " live" + (st.drafts ? " · " + st.drafts + " draft" + (st.drafts === 1 ? "" : "s") : ""), icon: "items", c: "green" },
-      { id: "collections", label: "Collections", sub: (st.collections || 0) + " group" + (st.collections === 1 ? "" : "s"), icon: "collections", c: "blue" },
-      { id: "boost", label: "Boost", sub: st.activeBoosts ? st.activeBoosts + " running now" : "Get seen by more people", icon: "boost", c: "gold" },
-      { id: "profile", label: "Edit profile", sub: "Logo, cover, gallery, contact", icon: "edit", c: "indigo" },
-      { id: "inquiries", label: "Inquiries", sub: st.inquiries ? st.inquiries + " message" + (st.inquiries === 1 ? "" : "s") : "Messages from visitors", icon: "chat", c: "teal" },
-      { id: "earn", label: "Earn", sub: "BiziPartner", icon: "gift", c: "pink" },
-      { id: "plan", label: "Plan", sub: planName() + " plan", icon: "plan", c: "purple" }
-    ];
-    view.innerHTML =
-      '<section class="bz-st-hero"><div class="bz-st-hero-cover"' + (p.cover_url ? ' style="background-image:url(\'' + esc(cssUrl(p.cover_url)) + '\')"' : "") + "></div>" +
-      '<div class="bz-st-hero-body">' + (p.logo_url ? '<img class="bz-st-logo bz-img" src="' + esc(p.logo_url) + '" alt="" width="76" height="76">' : '<span class="bz-st-logo bz-st-logo-ph">' + brandInitial() + "</span>") +
-      '<div class="bz-st-hero-t"><h2>' + esc(p.business_name) + "</h2>" + (p.tagline ? "<p>" + esc(p.tagline) + "</p>" : "") +
-      '<div class="bz-st-badges"><span class="bz-st-pill ' + (live ? "ok" : "warn") + '">' + (live ? "Live" : "Under review") + '</span><span class="bz-st-pill">' + esc(planName()) + " plan</span></div></div></div>" +
-      '<div class="bz-st-hero-acts"><a class="bz-st-btn bz-st-btn-ghost" href="/b/' + encodeURIComponent(p.slug) + '">' + ic("ext", 18) + "<span>View my page</span></a>" +
-      '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="share-page">' + ic("share", 18) + "<span>Share</span></button></div></section>" +
-      planCardHtml() +
-      (pct < 100 ? '<section class="bz-st-card bz-st-progress"><div class="bz-st-progress-top"><strong>Complete your profile</strong><span>' + pct + '%</span></div><div class="bz-st-bar"><span style="width:' + pct + '%"></span></div><p>' + (next ? "Next: " + esc(next[1]) : "") + '</p><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-primary" data-go="profile">Finish it</button></section>' : "") +
-      '<section class="bz-st-quick" aria-label="Quick actions"><button type="button" class="bz-st-q bz-st-q-add" data-act="add">' + ic("plus", 24) + "<span>Add</span><small>a product or service</small></button>" +
-      '<button type="button" class="bz-st-q" data-go="profile">' + ic("edit", 24) + "<span>Edit</span><small>my profile</small></button>" +
-      '<button type="button" class="bz-st-q bz-st-q-boost" data-go="boost">' + ic("boost", 24) + "<span>Boost</span><small>get more views</small></button></section>" +
-      '<section class="bz-st-stats" aria-label="At a glance">' +
-      stat("eye", compact(st.views), "Page views") + stat("heart", st.likes == null ? "–" : compact(st.likes), "Likes") + stat("star", st.rating ? Number(st.rating).toFixed(1) : "–", st.ratingCount ? st.ratingCount + " review" + (st.ratingCount === 1 ? "" : "s") : "Rating") + stat("chat", compact(st.inquiries || 0), "Inquiries") + "</section>" +
-      '<h2 class="bz-st-h2">Everything in one place</h2><section class="bz-st-tiles">' + tiles.map(function (t) {
-        var b = t.id === "items" ? items : null;
-        return '<a class="bz-st-tile bz-c-' + t.c + '" href="' + pathFor(t.id) + '" data-go="' + t.id + '"><span class="bz-st-tile-ic">' + ic(t.icon, 24) + "</span><strong>" + t.label + "</strong><small>" + esc(t.sub) + "</small>" + ic("chev", 18) + "</a>";
-      }).join("") + "</section>";
-    function stat(i, v, l) { return '<div class="bz-st-stat">' + ic(i, 18) + "<strong>" + esc(v) + "</strong><span>" + esc(l) + "</span></div>"; }
-  };
-
-  /* ---- My items ---- */
-  function itemPageUrl(x) { return "/product/" + encodeURIComponent(x.slug || x.id) + "/" + encodeURIComponent(S.p.slug); }
-  function itemsChanged() { bust("items:"); bust("g:"); refreshQuietly(); }
-  function openForm(existing, after) {
-    var s = ST(); if (!s || !s.openProductForm) return toast("The editor didn't load. Please refresh the page.", "error");
-    s.openProductForm(S.p, existing || null, function () { itemsChanged(); if (after) after(); });
-  }
-  PAGES.items = function (view, c) {
-    var p = S.p, key = "items:" + p.id, data = cget(key, 90000);
-    var pr = data ? Promise.resolve(data) : api("GET", "/api/profiles/" + p.id + "/products").then(function (d) { return cset(key, d); });
-    return pr.then(function (d) {
-      if (c.stale()) return;
-      if (!d.unlocked) {
-        view.innerHTML = '<div class="bz-st-card bz-st-center"><div class="bz-st-screen-ic">' + ic("lock", 30) + '</div><h3>Unlock your catalogue</h3><p>Upgrade your plan to list products and services, or invite a friend who completes their own profile.</p><div class="bz-st-row"><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="upgrade">Upgrade my plan</button><button type="button" class="bz-st-btn bz-st-btn-ghost" data-go="referrals">Invite a friend</button></div></div>';
-        return;
-      }
-      var all = d.products || [], max = d.maxProducts || 0;
-      var st = { q: "", f: "all", n: 10 };
-      var realCount = all.filter(function (x) { return !x.is_draft; }).length, full = max >= 0 && max < 1000000 && realCount >= max;
-      view.innerHTML =
-        '<section class="bz-st-card bz-it-head"><div class="bz-it-usage"><strong>' + realCount + "</strong> of <strong>" + (max >= 1000000 ? "unlimited" : max) + '</strong> items used' + (max < 1000000 ? '<div class="bz-st-bar"><span style="width:' + Math.min(100, Math.round(realCount / Math.max(1, max) * 100)) + '%"></span></div>' : "") + "</div>" +
-        (full ? '<button type="button" class="bz-st-btn bz-st-btn-gold" data-act="upgrade">Upgrade to add more</button>' : '<button type="button" class="bz-st-btn bz-st-btn-primary" data-act="add">' + ic("plus", 18) + "<span>Add item</span></button>") + "</section>" +
-        '<div class="bz-it-tools"><label class="bz-st-search">' + ic("search", 18) + '<input id="it-q" type="search" placeholder="Search your items" autocomplete="off" aria-label="Search your items"></label><div class="bz-st-seg" id="it-f" role="tablist"></div></div>' +
-        '<div id="it-list" class="bz-it-list"></div><div id="it-more" class="bz-it-more"></div><div id="it-hidden"></div>';
-      var listEl = $("#it-list", view), moreEl = $("#it-more", view), fEl = $("#it-f", view);
-      var alertTop = alertHtml(); if (alertTop) view.insertAdjacentHTML("afterbegin", alertTop);
-      function match(x) {
-        if (st.f === "draft") { if (!x.is_draft) return false; } else if (x.is_draft) return false;
-        if (st.f === "product" && x.kind === "service") return false;
-        if (st.f === "service" && x.kind !== "service") return false;
-        if (st.q) { var q = st.q.toLowerCase(); if ((x.name || "").toLowerCase().indexOf(q) < 0 && (x.description || "").toLowerCase().indexOf(q) < 0) return false; }
-        return true;
-      }
-      function counts() { return { all: all.filter(function (x) { return !x.is_draft; }).length, product: all.filter(function (x) { return !x.is_draft && x.kind !== "service"; }).length, service: all.filter(function (x) { return !x.is_draft && x.kind === "service"; }).length, draft: all.filter(function (x) { return x.is_draft; }).length }; }
-      function chips() {
-        var n = counts(), defs = [["all", "All"], ["product", "Products"], ["service", "Services"]]; if (n.draft) defs.push(["draft", "Drafts"]);
-        fEl.innerHTML = defs.map(function (d) { return '<button type="button" role="tab" class="bz-st-seg-b' + (st.f === d[0] ? " is-active" : "") + '" data-f="' + d[0] + '">' + d[1] + " <em>" + n[d[0]] + "</em></button>"; }).join("");
-      }
-      function row(x) {
-        var img = x.image_url ? '<img class="bz-img" src="' + esc(x.image_url) + '" alt="" loading="lazy" width="80" height="80">' : '<span class="bz-it-ph">' + ic("items", 26) + "</span>";
-        return '<article class="bz-it" data-id="' + esc(x.id) + '"><a class="bz-it-img" ' + (x.is_draft ? 'href="#" data-a="edit"' : 'href="' + itemPageUrl(x) + '" target="_blank" rel="noopener"') + ">" + img + '</a><div class="bz-it-body"><h3 class="bz-it-name">' + esc(x.name) + '</h3><div class="bz-it-chips"><span class="bz-st-pill">' + (x.kind === "service" ? "Service" : "Product") + "</span>" + (x.is_draft ? '<span class="bz-st-pill warn">Draft</span>' : "") + '<span class="bz-st-pill gold" data-bid="' + esc(x.id) + '" hidden></span></div><div class="bz-it-price">' + (x.price_display ? esc(x.price_display) : "No price set") + '</div><div class="bz-it-meta">' + ic("eye", 14) + " " + compact(x.view_count || 0) + '</div></div><div class="bz-it-acts"><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-primary" data-a="edit">' + ic("edit", 15) + "<span>Edit</span></button>" +
-          (x.is_draft ? "" : '<button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-a="boost">' + ic("boost", 15) + "<span>Boost</span></button>") +
-          (x.is_draft ? "" : '<a class="bz-st-icon-btn bz-st-icon-sm" href="' + itemPageUrl(x) + '" target="_blank" rel="noopener" aria-label="View on my page">' + ic("ext", 16) + "</a>") +
-          '<button type="button" class="bz-st-icon-btn bz-st-icon-sm bz-danger" data-a="del" aria-label="Delete">' + ic("trash", 16) + "</button></div></article>";
-      }
-      function draw() {
-        chips();
-        var rows = all.filter(match), shown = rows.slice(0, st.n);
-        listEl.innerHTML = shown.length ? shown.map(row).join("") : '<div class="bz-st-card bz-st-center"><p>' + (st.q || st.f !== "all" ? "Nothing matches that." : "No items yet. Tap <b>Add item</b> to create your first one.") + "</p></div>";
-        moreEl.innerHTML = rows.length > st.n ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-more>Show ' + Math.min(10, rows.length - st.n) + " more</button>" : "";
-        paintBoosts(shown.filter(function (x) { return !x.is_draft; }).map(function (x) { return x.id; }));
-      }
-      function paintBoosts(ids) {
-        ids.forEach(function (id) { var b = S.boostMap[id]; var el = $('[data-bid="' + id + '"]', listEl); if (el) { if (b) { el.textContent = "Boosted · " + daysLeft(b.expires_at) + "d left"; el.hidden = false; } else el.hidden = true; } });
-        var need = ids.filter(function (id) { return S.boostMap[id] === undefined; }).slice(0, 24);
-        if (!need.length) return;
-        var chunks = []; for (var i = 0; i < need.length; i += 12) chunks.push(need.slice(i, i + 12));
-        chunks.forEach(function (ch) {
-          getJson("/api/profiles/" + p.id + "/boost-status?products=" + encodeURIComponent(ch.join(",")), 45000).then(function (r) {
-            if (c.stale()) return; var m = r.productBoosts || {}; ch.forEach(function (id) { S.boostMap[id] = m[id] || null; }); paintBoosts(ch);
-          }).catch(function () { /* badges are cosmetic */ });
-        });
-      }
-      draw();
-      loadHidden(view, c);
-      $("#it-q", view).addEventListener("input", debounce(function (e) { st.q = e.target.value.trim(); st.n = 10; draw(); }, 160));
-      function onClick(e) {
-        var f = e.target.closest("[data-f]"); if (f) { st.f = f.dataset.f; st.n = 10; draw(); return; }
-        if (e.target.closest("[data-more]")) { st.n += 10; draw(); return; }
-        var b = e.target.closest("[data-a]"); if (!b) return; e.preventDefault();
-        var rowEl = b.closest(".bz-it"); if (!rowEl) return;
-        var x = all.filter(function (z) { return z.id === rowEl.dataset.id; })[0]; if (!x) return;
-        if (b.dataset.a === "edit") return openForm(x, function () { mountPage("items"); });
-        if (b.dataset.a === "boost") { var bu = window.LiyogBoostUI; return bu ? bu.openBoostSheet(p, { scope: "product", product: { id: x.id, name: x.name } }) : toast("Boosting didn't load. Please refresh.", "error"); }
-        if (b.dataset.a === "del") {
-          var acts = $(".bz-it-acts", rowEl), old = acts.innerHTML;
-          acts.innerHTML = '<span class="bz-it-ask">Delete this item?</span><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-danger" data-a="del-yes">Delete</button><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-ghost" data-a="del-no">Keep</button>';
-          acts.dataset.old = old; return;
-        }
-        if (b.dataset.a === "del-no") { var ac = $(".bz-it-acts", rowEl); ac.innerHTML = ac.dataset.old || ""; return; }
-        if (b.dataset.a === "del-yes") {
-          b.disabled = true; b.textContent = "Deleting…";
-          api("DELETE", "/api/products/" + x.id).then(function () {
-            all = all.filter(function (z) { return z.id !== x.id; }); d.products = all; cset(key, d); itemsChanged(); toast("Deleted."); mountPage("items");
-          }).catch(function (er) { report("delete", er); toast(er.message, "error"); var ac2 = $(".bz-it-acts", rowEl); if (ac2) ac2.innerHTML = ac2.dataset.old || ""; });
-        }
-      }
-      view.addEventListener("click", onClick);
-      c.setCleanup(function () { view.removeEventListener("click", onClick); });
-    });
-  };
-
-  /* ---- Collections ---- */
-  PAGES.collections = function (view, c) {
-    view.innerHTML = '<section class="bz-st-card"><div id="co-box"></div></section>';
-    var s = ST(), box = $("#co-box", view);
-    if (s && s.mountCollections) s.mountCollections(box, S.p, function () { bust("g:"); refreshQuietly(); });
-    else box.innerHTML = '<p class="bz-st-note">The collections tool didn\'t load.</p><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="reload">Reload</button>';
-  };
-
-  /* ---- Boost ---- */
-  PAGES.boost = function (view, c) {
-    var p = S.p, bu = window.LiyogBoostUI;
-    function card(el, title, text, b, scope) {
-      el.innerHTML = '<div class="bz-bo-ic">' + ic("boost", 22) + "</div><h3>" + title + "</h3><p>" + text + "</p>" +
-        (b ? '<div class="bz-st-pill gold">Boosted · ' + daysLeft(b.expires_at) + " day" + (daysLeft(b.expires_at) === 1 ? "" : "s") + " left</div>" : '<button type="button" class="bz-st-btn bz-st-btn-gold" data-boost="' + scope + '">Boost</button>');
-    }
-
-    view.innerHTML = '<div id="bo-ended" hidden></div><section class="bz-st-grid2"><article class="bz-st-card bz-bo" id="bo-profile"></article><article class="bz-st-card bz-bo" id="bo-cat"></article></section>' +
-      '<section class="bz-st-card"><h3 class="bz-st-h3">Boost one item</h3><p class="bz-st-note">Pick an item from your list and tap <b>Boost</b> on it.</p><button type="button" class="bz-st-btn bz-st-btn-ghost" data-go="items"><span>Go to my items</span></button></section>' +
-      '<section class="bz-st-card"><div class="bz-st-card-h"><h3 class="bz-st-h3">Your active boosts</h3></div><div id="bo-list"><div class="bz-st-sk" style="height:64px"></div></div></section>' +
-      '<section class="bz-st-card"><h3 class="bz-st-h3">How are your boosts doing?</h3><p class="bz-st-note">See how many people saw and tapped your boosts.</p><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="insights">' + ic("boost", 18) + "<span>Boost insights</span></button></section>";
-    if (bu && bu.mountEndedSummary) bu.mountEndedSummary($("#bo-ended", view), p);
-    return getJson("/api/profiles/" + p.id + "/active-boosts", 45000).then(function (r) {
-      if (c.stale()) return;
-      var boosts = r.boosts || [];
-      function pick(scope) { return boosts.filter(function (b) { return b.scope === scope; })[0] || null; }
-      card($("#bo-profile", view), "Your brand profile", "Show your whole brand to more people.", pick("profile"), "profile");
-      card($("#bo-cat", view), "All your products", "Feature your full catalogue page.", pick("catalogue"), "catalogue");
-      $("#bo-list", view).innerHTML = boosts.length ? boosts.map(function (b) {
-        var label = b.scope === "product" ? (b.product_name || "A product") : b.scope === "catalogue" ? "All products page" : "Your brand profile";
-        return '<div class="bz-bo-row"><div><strong>' + esc(label) + "</strong><small>Started " + esc(fmtDate(b.boosted_at)) + " · Ends " + esc(fmtDate(b.expires_at)) + '</small></div><span class="bz-st-pill gold">' + daysLeft(b.expires_at) + " day" + (daysLeft(b.expires_at) === 1 ? "" : "s") + " left</span></div>";
-      }).join("") : '<p class="bz-st-note">Nothing is boosted right now.</p>';
-    }).catch(function (e) {
-      if (c.stale()) return; report("boost", e);
-      card($("#bo-profile", view), "Your brand profile", "Show your whole brand to more people.", null, "profile");
-      card($("#bo-cat", view), "All your products", "Feature your full catalogue page.", null, "catalogue");
-      $("#bo-list", view).innerHTML = '<p class="bz-st-note">' + esc(e.message || "Couldn't load this right now.") + '</p><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="retry">Try again</button>';
-    });
-  };
-
-  /* ---- Edit profile (the same editor as the pen icon) ---- */
-  PAGES.profile = function (view, c) {
-    var ow = OW();
-    if (!ow || !ow.mountProfileEditor) { view.innerHTML = errorCard(new Error("The profile editor didn't load. Please refresh the page.")); return; }
-    view.innerHTML = '<nav class="bz-st-chips bz-pf-jump" id="pf-jump" aria-label="Jump to"></nav><section class="bz-st-card bz-pf-card"><div id="pf-mount"></div></section>';
-    var form = ow.mountProfileEditor($("#pf-mount", view), S.p);
-    var groups = $$(".lp-edit-group", form), jump = $("#pf-jump", view);
-    jump.innerHTML = groups.map(function (g, i) { var t = $(".lp-edit-group-title", g); return '<button type="button" class="bz-st-chip" data-jump="' + i + '">' + esc(t ? t.textContent : "Section " + (i + 1)) + "</button>"; }).join("");
-    jump.addEventListener("click", function (e) { var b = e.target.closest("[data-jump]"); if (!b) return; var g = groups[Number(b.dataset.jump)]; if (g && g.scrollIntoView) g.scrollIntoView({ behavior: "smooth", block: "start" }); });
-    S.dirty = false;
-    form.addEventListener("input", function () { S.dirty = true; });
-  };
-
-  /* ---- Inquiries ---- */
-  PAGES.inquiries = function (view, c) {
-    var ow = OW();
-    view.innerHTML = '<section class="bz-st-card"><p class="bz-st-note">Messages from visitors appear here. For privacy they are removed after 7 days, so reply soon.</p><div id="lp-inquiries-list"></div></section>';
-    if (!ow || !ow.loadInquiries) { $("#lp-inquiries-list", view).innerHTML = '<p class="bz-st-note">The inbox didn\'t load. Please refresh the page.</p>'; return; }
-    return ow.loadInquiries(S.p.id);
-  };
-
-  /* ---- Referrals ---- */
-  PAGES.referrals = function (view, c) {
-    var p = S.p, code = p.referral_code || p.slug, link = location.origin + "/join?ref=" + encodeURIComponent(code);
-    view.innerHTML =
-      '<section class="bz-st-card"><h3 class="bz-st-h3">Invite friends to BiziPlex</h3><p class="bz-st-note">Share your personal link. When a friend joins and completes their own brand profile, it counts as a referral.</p>' +
-      '<div class="bz-st-linkbox"><input type="text" readonly value="' + esc(link) + '" aria-label="Your referral link" id="rf-link"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-ref">' + ic("link", 16) + "<span>Copy</span></button></div>" +
-      '<p class="bz-st-note" style="margin:14px 0 6px">Or give friends your code to type when they sign up:</p><div class="bz-st-linkbox"><input type="text" readonly value="' + esc(code) + '" aria-label="Your referral code" id="rf-code"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-code">' + ic("link", 16) + "<span>Copy code</span></button></div>" +
-      '<div class="bz-st-row"><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="share-ref">' + ic("share", 18) + "<span>Share link</span></button></div></section>" +
-      '<section class="bz-st-card"><h3 class="bz-st-h3">People you\'ve referred</h3><div id="rf-sum"><div class="bz-st-sk" style="height:48px"></div></div><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="referrals-list">' + ic("users", 18) + "<span>See the full list</span></button></section>";
-    return getJson("/api/profiles/" + p.id + "/referrals", 60000).then(function (r) {
-      if (c.stale()) return;
-      var done = (r.completed || []).length, pend = (r.pending || []).length;
-      $("#rf-sum", view).innerHTML = '<div class="bz-st-stats bz-st-stats-2"><div class="bz-st-stat">' + ic("check", 18) + "<strong>" + done + "</strong><span>Completed</span></div><div class=\"bz-st-stat\">" + ic("users", 18) + "<strong>" + pend + "</strong><span>Joining</span></div></div>";
-    }).catch(function () { var el = $("#rf-sum", view); if (el) el.innerHTML = '<p class="bz-st-note">Couldn\'t load the numbers right now. The list below still works.</p>'; });
-  };
-
-
-
-  /* ---------------------------------------------------------------------
-     The Studio Board ("For you"): what to do next, worked out HERE from data the Studio already has,
-     so the smart tips cost the database nothing. Only your own messages + the quote come from the server
-     (one small request, remembered for 10 minutes).
-     --------------------------------------------------------------------- */
-  var BD_TTL = { task: 3, tip: 7, celebrate: 21, admin: 365, plan: 2 };
-  function bdKey() { return "bz_bd_" + (S.p ? S.p.id : "x"); }
-  function bdDismissed() { try { return JSON.parse(localStorage.getItem(bdKey()) || "{}") || {}; } catch (e) { return {}; } }
-  function bdHide(id) { var d = bdDismissed(); d[id] = Date.now(); try { localStorage.setItem(bdKey(), JSON.stringify(d)); } catch (e) { /* the tip simply shows again */ } }
-  function bdReset() { try { localStorage.removeItem(bdKey()); } catch (e) { /* ignore */ } }
-  function loadBoard() {
-    var key = "bz_board_" + (S.p ? S.p.id : ""), now = Date.now();
-    try { var c = JSON.parse(sessionStorage.getItem(key) || "null"); if (c && now - c.t < 600000) { S.board = c.d; return Promise.resolve(c.d); } } catch (e) { /* fetch again */ }
-    return api("GET", "/api/studio/board?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) { S.board = d; try { sessionStorage.setItem(key, JSON.stringify({ t: now, d: d })); } catch (e) { /* ignore */ } return d; })
-      .catch(function () { S.board = S.board || { enabled: false }; return S.board; });
-  }
-  function boardCards() {
-    var p = S.p || {}, st = S.stats || {}, ps = S.ps, b = S.board || {}, cards = [], L = (S.plan && S.plan.limits) || {};
-    if (b.enabled === false) return cards;
-    var items = (st.products || 0) + (st.services || 0), limit = Number(L.max_products), photos = parseArr(p.store_photos), views = st.views || 0;
-    function add(id, kind, tone, title, body, cta, pri, extra) { var c = { id: id, kind: kind, tone: tone, title: title, body: body, cta: cta, pri: pri }; if (extra) for (var k in extra) c[k] = extra[k]; cards.push(c); }
-    (b.messages || []).forEach(function (m) { add("m" + m.id, "admin", "gold", m.title, m.body, m.linkUrl ? { label: m.linkLabel || "Open", href: m.linkUrl } : null, 98); });
-    if (!p.whatsapp_number && !p.phone_number) add("contact", "task", "warn", "Customers can't reach you yet", "Add your WhatsApp number so interested buyers can message you straight away.", { label: "Add my number", go: "profile" }, 96);
-    if (items === 0) add("first-item", "task", "warn", "Add your first product or service", "Your page is live but empty. Even one item with a clear photo makes people stay.", { label: "Add an item", act: "add" }, 100);
-    else if (items < 5) add("few-items", "tip", "gold", "You have " + items + " item" + (items === 1 ? "" : "s") + ". Aim for 5", "Brands with 5 or more items get noticed more. Add what you sell most.", { label: "Add an item", act: "add" }, 76);
-    if (st.drafts > 0) add("drafts", "task", "gold", "You have " + st.drafts + " unfinished item" + (st.drafts === 1 ? "" : "s"), "Finish and publish them so customers can see them.", { label: "Open my items", go: "items" }, 88);
-    if (!p.logo_url) add("logo", "task", "gold", "Add your logo", "A logo makes your brand look trusted. It takes 20 seconds.", { label: "Add logo", go: "profile" }, 90);
-    if (!p.cover_url) add("cover", "task", "gold", "Add a cover photo", "A good cover photo is the first thing people see on your page.", { label: "Add cover", go: "profile" }, 84);
-    if (!p.tagline) add("tagline", "task", "gold", "Write a short tagline", "One line that says what you sell. Example: Fresh bread, baked daily.", { label: "Write it", go: "profile" }, 80);
-    if (!p.bio_html) add("bio", "task", "gold", "Tell your brand story", "People buy from people they trust. Tell them who you are in a few lines.", { label: "Write my story", go: "profile" }, 70);
-    if (photos.length < 3) add("gallery", "tip", "gold", "Show your shop or your work", "Add a few photos to your gallery. Real photos build trust.", { label: "Add photos", go: "profile" }, 60);
-    if (items >= 6 && !st.collections) add("collections", "tip", "gold", "Group your items into collections", "Collections like “Shoes” or “Hair” help customers find things faster.", { label: "Make a collection", go: "collections" }, 55);
-    if (items >= 3 && !st.activeBoosts) add("boost", "tip", "gold", "Put your best item in front of more people", "A boost shows your brand to more customers. You can start small.", { label: "See boosts", go: "boost" }, 58);
-    if (!st.inquiries && views >= 30) add("share", "tip", "gold", views + " people looked, nobody messaged yet", "Share your page link in your WhatsApp status and groups. That is where customers are.", { label: "Share my page", act: "share-page" }, 52);
-    if (!st.ratingCount && views >= 20) add("reviews", "tip", "gold", "Ask a happy customer to rate you", "Ratings make new customers trust you faster. Send your page link to someone you served well.", { label: "Share my page", act: "share-page" }, 46);
-    if (views >= 100) add("views" + (views >= 1000 ? "1000" : "100"), "celebrate", "green", "Your page has been seen " + views.toLocaleString() + " times", "People are finding you. Keep your items fresh and answer messages quickly.", null, 30);
-    if (ps) {
-      if (ps.planId !== "free" && limit > 0 && items < limit * 0.3 && !ps.trial.active) add("underuse", "tip", "gold", "You're using " + items + " of " + limit + " items on your plan", "You pay for room to grow. Add more of what you sell to get the most from it.", { label: "Add an item", act: "add" }, 66, { kind: "plan" });
-      if (ps.trial.active && items < 5) add("trial-use", "task", "warn", "Your trial is running. Fill your shop now", "Add your items while the trial lasts so you can see what it does for you.", { label: "Add an item", act: "add" }, 92, { kind: "plan" });
-      if (ps.trial.eligible && items >= 3) add("trial-offer", "tip", "gold", "Try " + (ps.trial.planLabel || "Premium") + " free for " + ps.trial.days + " days", "No card needed. See the difference before you decide.", { label: "See what I get", act: "trial" }, 62, { kind: "plan", homeSkip: true });
-      if (ps.planId === "free" && limit > 0 && items >= limit * 0.8 && !ps.reminder) add("near-limit", "task", "warn", "You've used " + items + " of " + limit + " items", "Choose a plan to keep adding without limits.", { label: "See plans", act: "upgrade" }, 74, { kind: "plan" });
-    }
-    var pt = b.partner;
-    if (pt && pt.enabled && !pt.joined && items >= 1) add("partner-join", "tip", "gold", "Earn with BiziPartner", "Bring brands to BiziPlex and earn when they pay for a plan. Free to join.", { label: "See how", go: "earn" }, 50, { homeSkip: false });
-    if (pt && pt.joined && pt.ready > 0) add("partner-ready", "celebrate", "green", "₦" + Math.round(pt.ready / 100).toLocaleString() + " is ready to cash out", "Your BiziPartner earnings are waiting for you.", { label: "Open Earn", go: "earn" }, 85);
-    if (pt && pt.joined && pt.locked > 0 && ps && ps.planId === "free") add("partner-locked", "task", "warn", "₦" + Math.round(pt.locked / 100).toLocaleString() + " is saved for you", "Choose a paid plan to unlock it. It is kept for a limited time.", { label: "See plans", act: "upgrade" }, 84, { kind: "plan" });
-    var hidden = bdDismissed(), now = Date.now();
-    cards = cards.filter(function (c) { var t = hidden[c.id]; return !(t && now - t < (BD_TTL[c.kind] || 3) * 86400000); });
-    cards.sort(function (a, b2) { return b2.pri - a.pri; });
-    return cards;
-  }
-  function boardCount() { try { return S.board && S.board.enabled !== false ? Math.min(9, boardCards().filter(function (c) { return c.kind !== "celebrate"; }).length) : 0; } catch (e) { return 0; } }
-  function bdCardHtml(c) {
-    var cta = c.cta ? (c.cta.href ? '<a class="bz-st-btn bz-st-btn-sm bz-st-btn-primary" href="' + esc(c.cta.href) + '"' + (/^https:/.test(c.cta.href) ? ' target="_blank" rel="noopener"' : "") + ">" + esc(c.cta.label) + "</a>"
-      : '<button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-primary" ' + (c.cta.go ? 'data-go="' + c.cta.go + '"' : 'data-act="' + c.cta.act + '"') + ">" + esc(c.cta.label) + "</button>") : "";
-    return '<article class="bz-bd-card bz-bd-' + c.tone + '"><span class="bz-bd-ic">' + ic(c.kind === "celebrate" ? "gift" : "spark", 20) + '</span><div class="bz-bd-body"><strong>' + esc(c.title) + "</strong><p>" + esc(c.body) + '</p><div class="bz-bd-acts">' + cta + '<button type="button" class="bz-bd-later" data-act="bd-dismiss" data-id="' + esc(c.id) + '">Later</button></div></div></article>';
-  }
-  function bdQuoteHtml() { var q = S.board && S.board.quote; return q && q.text ? '<p class="bz-bd-quote">“' + esc(q.text) + "”</p>" : ""; }
-  function paintStrip(view) {
-    loadBoard().then(function (d) {
-      var box = $("#bd-strip", view); if (!box || !d || d.enabled === false) return;
-      var max = Number(d.maxCards) || 3, list = boardCards().filter(function (c) { return !c.homeSkip && (!S.ps || !S.ps.reminder || c.kind !== "plan"); }).slice(0, max);
-      if (!list.length && !(d.quote && d.quote.text)) { box.innerHTML = ""; return; }
-      box.innerHTML = '<section class="bz-bd-strip"><div class="bz-bd-head"><h3>For you today</h3><button type="button" class="bz-bd-all" data-go="board">See all</button></div>' + bdQuoteHtml() + list.map(bdCardHtml).join("") + "</section>";
-    });
-  }
-  var _homePage = PAGES.home;
-  PAGES.home = function (view, c) {
-    var r = _homePage(view, c);
-    var hero = view.querySelector ? view.querySelector(".bz-st-hero") : null, tag = '<div id="bd-strip"></div>';
-    if (hero && hero.insertAdjacentHTML) hero.insertAdjacentHTML("afterend", tag); else view.insertAdjacentHTML("afterbegin", tag);
-    paintStrip(view);
-    return r;
-  };
-  PAGES.board = function (view, c) {
-    view.innerHTML = '<div class="bz-st-card"><div class="bz-st-sk" style="height:140px"></div></div>';
-    loadBoard().then(function () {
-      if (c.stale()) return;
-      var list = boardCards(), total = Object.keys(bdDismissed()).length;
-      view.innerHTML = '<section class="bz-st-card bz-bd-hero"><span class="bz-st-pill gold">For you</span><h2>' + esc(greeting()) + '</h2><p class="bz-st-note">Here is what will help <strong>' + esc(S.p.business_name) + "</strong> grow, from the most important.</p>" + bdQuoteHtml() + "</section>" +
-        (list.length ? '<div class="bz-bd-list">' + list.map(bdCardHtml).join("") + "</div>" : '<section class="bz-st-card bz-st-center"><h3>You are all caught up</h3><p class="bz-st-note">Nothing needs your attention right now. Well done!</p></section>') +
-        (total ? '<div style="text-align:center;margin-top:10px"><button type="button" class="bz-st-btn bz-st-btn-ghost bz-st-btn-sm" data-act="bd-reset">Show the tips I put off</button></div>' : "");
-    });
-  };
-
-  /* ---- Earn (BiziPartner) ---- */
   function ngn(kobo) { return "₦" + (Number(kobo || 0) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 }); }
-  var STATUS_WORDS = { pending: "Waiting", available: "Ready", locked: "Saved for your upgrade", review: "Being checked", reversed: "Taken back", expired: "Expired", held: "On its way", done: "Done", void: "Cancelled" };
-  PAGES.earn = function (view, c) {
-    view.innerHTML = '<div class="bz-st-card"><div class="bz-st-sk" style="height:120px"></div></div><div class="bz-st-card"><div class="bz-st-sk" style="height:180px"></div></div>';
-    return api("GET", "/api/partner/me").then(function (d) {
-      if (c.stale()) return;
-      var p = S.p, code = p.referral_code || p.slug, link = location.origin + "/join?ref=" + encodeURIComponent(code), partner = d.partner, W = d.wallet || {}, R = d.rules || {}, html = "";
-      var ratePct = partner ? partner.ratePct : (d.rates && (d.rates.free != null ? d.rates.free : d.rates.basic)) || 0;
-      var calc = '<section class="bz-st-card"><h3 class="bz-st-h3">How much could I earn?</h3><p class="bz-st-note">Slide to see an example.</p>' +
-        (d.prices && d.prices.length ? '<label class="bz-st-label" for="ec-plan">If the brands you bring choose</label><select id="ec-plan" class="bz-st-input">' + d.prices.map(function (x, i) { return '<option value="' + x.monthlyNgn + '"' + (i === 0 ? " selected" : "") + ">" + esc(x.label) + " (₦" + Number(x.monthlyNgn).toLocaleString() + " a month)</option>"; }).join("") + "</select>" : "") +
-        '<label class="bz-st-label" for="ec-n" style="margin-top:12px">How many brands: <b id="ec-nv">5</b></label><input type="range" id="ec-n" min="1" max="50" value="5" style="width:100%">' +
-        '<div class="bz-ea-big" id="ec-out"></div><p class="bz-st-note">This is only an example, not a promise. You earn only when a real brand you brought pays for a plan.</p></section>';
-      function wireCalc() {
-        var sel = $("#ec-plan", view), n = $("#ec-n", view); if (!n) return;
-        function upd() { var price = sel ? Number(sel.value) : 0, cnt = Number(n.value); $("#ec-nv", view).textContent = cnt; $("#ec-out", view).innerHTML = price ? "About <strong>₦" + Math.round(cnt * price * ratePct / 100).toLocaleString() + "</strong> a month at your " + ratePct + "% share" : "Prices will show here soon."; }
-        n.oninput = upd; if (sel) sel.onchange = upd; upd();
-      }
-      if (!partner) {
-        var ratesLine = Object.keys(d.rates || {}).filter(function (k) { return k !== "free"; }).map(function (k) { return cap(k) + " " + d.rates[k] + "%"; }).join(" · ");
-        html = '<section class="bz-st-card bz-ea-hero"><span class="bz-st-pill gold">BiziPartner</span><h2>Bring brands. Earn when they grow.</h2><p class="bz-st-note">Know a business owner? Share your link. When a brand you brought pays for a plan, you earn a share of what they pay, for as long as they stay on a plan. No joining fee. No targets.</p>' +
-          (ratesLine ? '<p class="bz-st-note"><strong>Your share depends on your own plan:</strong> ' + esc(ratesLine) + ". Free members earn at " + (d.rates.free != null ? d.rates.free : d.rates.basic) + "% too, saved until they choose a paid plan.</p>" : "") + "</section>" + calc +
-          '<section class="bz-st-card"><h3 class="bz-st-h3">Join BiziPartner</h3>' +
-          (!d.userCountry ? '<label class="bz-st-label" for="ea-country">Your country (this is used for your payouts and can\'t be changed later)</label><select id="ea-country" class="bz-st-input"><option value="">Choose your country</option></select>' : "") +
-          '<ul class="bz-st-note" style="padding-left:18px;margin:10px 0"><li>Earnings come only from real brands paying for real plans.</li><li>Fake sign-ups, spam or paying for your own referrals will get you removed and your earnings taken back.</li><li>New earnings wait ' + R.holdDays + ' days before you can cash out.</li><li>One BiziPartner account per person.</li></ul>' +
-          '<label class="bz-st-check"><input type="checkbox" id="ea-terms"> <span>I agree to the <a href="/partner-terms" target="_blank" rel="noopener">BiziPartner terms</a></span></label><div style="height:12px"></div><button type="button" class="bz-st-btn bz-st-btn-gold" id="ea-join"' + (d.enabled ? "" : " disabled") + '>' + (d.enabled ? "Join BiziPartner" : "Opening soon") + "</button></section>";
-        view.innerHTML = html; wireCalc();
-        var cs = $("#ea-country", view);
-        if (cs) api("GET", "/api/account/countries").then(function (r) { (r.countries || []).forEach(function (x) { var o = document.createElement("option"); o.value = x.code; o.textContent = x.name; cs.appendChild(o); }); }).catch(function () { /* the list is optional until they join */ });
-        $("#ea-join", view).onclick = function () {
-          var b = this; if (!$("#ea-terms", view).checked) return toast("Please tick that you agree to the terms.", "err");
-          if (cs && !cs.value) return toast("Please choose your country.", "err");
-          b.disabled = true; api("POST", "/api/partner/activate", { accept: true, country_code: cs ? cs.value : undefined }).then(function () { toast("Welcome to BiziPartner!"); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; });
-        };
-        return;
-      }
-      var co = d.cashOut || {}, po = partner.payout || {}, paused = partner.status !== "active";
-      var termsNotice = partner.needsTerms ? '<section class="bz-st-alert bz-st-alert-warn"><strong>We updated the BiziPartner terms</strong><p>Please read them and accept to keep cashing out. Your earnings keep growing meanwhile.</p><label class="bz-st-check"><input type="checkbox" id="ea-terms2"> <span>I agree to the <a href="/partner-terms" target="_blank" rel="noopener">updated terms</a></span></label><div style="height:10px"></div><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-act="accept-terms">Accept</button></section>' : "";
-      html = termsNotice + (paused ? '<section class="bz-st-alert bz-st-alert-warn"><strong>Your BiziPartner account is ' + esc(partner.status) + '</strong><p>New earnings are on hold. Please contact support if you think this is a mistake.</p></section>' : "") +
-        '<section class="bz-st-card bz-ea-hero"><span class="bz-st-pill gold">BiziPartner</span><div class="bz-ea-money"><span>Ready to cash out</span><strong>' + ngn(W.spendable) + '</strong></div>' +
-        '<div class="bz-st-stats bz-st-stats-2"><div class="bz-st-stat"><strong>' + ngn(W.pending) + '</strong><span>Waiting (' + R.holdDays + ' days)</span></div><div class="bz-st-stat"><strong>' + ngn(W.lifetime) + '</strong><span>Earned so far</span></div></div>' +
-        (W.locked > 0 ? '<p class="bz-st-note"><strong>' + ngn(W.locked) + '</strong> is saved for you. Choose a paid plan to unlock it (kept ' + R.lockedDays + ' days).</p>' : "") +
-        (W.review > 0 ? '<p class="bz-st-note">' + ngn(W.review) + " is being checked by our team.</p>" : "") +
-        (W.requested > 0 ? '<p class="bz-st-note">' + ngn(W.requested) + " is on its way to you.</p>" : "") +
-        '<button type="button" class="bz-st-btn bz-st-btn-gold" id="ea-cash"' + (co.ok ? "" : " disabled") + '>Cash out ' + (co.ok ? ngn(W.spendable) : "") + "</button>" +
-        '<p class="bz-st-note" style="margin-top:8px">' + esc(co.ok ? "Minimum " + ngn(co.minKobo) + (R.feeMode === "percent" ? ", fee " + R.feePercent + "%" : R.feeMode === "flat" ? ", fee ₦" + R.feeFlatNgn : "") + ". " + (co.window ? co.window.label : "") : co.reason || "") + "</p>" +
-        (co.needDetails ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ea-det-open">Add where to send my money</button>' : "") + "</section>" +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Share and earn</h3><p class="bz-st-note">Your share: <strong>' + ratePct + '%</strong> of what each brand you bring pays, while they stay on a plan' + (partner.plan === "free" ? ". Choose a paid plan to cash out." : ".") + '</p>' +
-        '<div class="bz-st-linkbox"><input type="text" readonly value="' + esc(link) + '" aria-label="Your referral link" id="rf-link"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-ref">' + ic("link", 16) + "<span>Copy link</span></button></div>" +
-        '<p class="bz-st-note" style="margin:14px 0 6px">Or give them your code to type when they sign up:</p><div class="bz-st-linkbox"><input type="text" readonly value="' + esc(code) + '" aria-label="Your referral code" id="rf-code"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-code">' + ic("link", 16) + "<span>Copy code</span></button></div>" +
-        '<div class="bz-st-row"><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="share-ref">' + ic("share", 18) + "<span>Share my link</span></button></div></section>" +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Where your money goes</h3>' + (po.method ? '<p class="bz-st-note"><strong>' + esc(po.bankName || "Payout") + "</strong>" + (po.accountName ? " · " + esc(po.accountName) : "") + (po.last4 ? " · ••••" + esc(po.last4) : "") + "</p>" + (po.cooldownUntil && new Date(po.cooldownUntil) > new Date() ? '<p class="bz-st-note">For your safety, cash-out reopens after ' + esc(fmtDate(po.cooldownUntil)) + " because you changed these details.</p>" : "") : '<p class="bz-st-note">Nothing added yet.</p>') +
-        '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ea-det-open2">' + (po.method ? "Change" : "Add") + '</button><div id="ea-det"></div></section>' + calc +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Brands you brought</h3><div id="ea-refs"><div class="bz-st-sk" style="height:60px"></div></div></section>' +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Your earnings history</h3><div id="ea-hist"><div class="bz-st-sk" style="height:60px"></div></div></section>' +
-        (d.payouts && d.payouts.length ? '<section class="bz-st-card"><h3 class="bz-st-h3">Your cash-outs</h3>' + d.payouts.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + ngn(x.net_ngn) + '</strong>' + (x.display_amount ? ' <small>≈ $' + (x.display_amount / 100).toFixed(2) + "</small>" : "") + '<small>' + esc(fmtDate(x.requested_at)) + (x.reference ? " · ref " + esc(x.reference) : "") + '</small></div><span class="bz-st-pill ' + (x.status === "paid" ? "green" : "") + '">' + esc(x.status === "requested" ? "Asked" : cap(x.status)) + "</span>" + (x.status === "requested" ? '<button type="button" class="bz-st-btn bz-st-btn-ghost bz-st-btn-sm" data-cancel="' + esc(x.id) + '">Cancel</button>' : "") + "</div>"; }).join("") + "</section>" : "");
-      view.innerHTML = html; wireCalc();
+  var SW = [["partner_enabled", "BiziPartner open to new partners"], ["commissions_enabled", "New commissions are credited"], ["payouts_enabled", "Cash-outs allowed (money going out)"], ["payout_auto_bank", "Automatic bank transfers (Paystack)"], ["wallet_spend_plans", "Pay for plans with earnings"], ["wallet_spend_boosts", "Pay for boosts with earnings"], ["wallet_spend_purchases", "Pay for other purchases with earnings"]];
 
-      var cash = $("#ea-cash", view);
-      if (cash) cash.onclick = function () {
-        if (!window.confirm("Cash out " + ngn(W.spendable) + "? " + (R.feeMode !== "none" ? "A fee applies. " : "") + "We will send it to the account you added.")) return;
-        cash.disabled = true; api("POST", "/api/partner/cashout", {}).then(function (r) { toast("Request sent. Net " + ngn(r.net) + "."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); cash.disabled = false; });
-      };
-      $$("[data-cancel]", view).forEach(function (b) { b.onclick = function () { b.disabled = true; api("POST", "/api/partner/cashout-cancel", { id: b.dataset.cancel }).then(function () { toast("Cancelled. The money is back in your earnings."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); }; });
-      function openDetails() {
-        var box = $("#ea-det", view); if (box.innerHTML) { box.innerHTML = ""; return; }
-        if (partner.country === "NG" || !partner.country) {
-          box.innerHTML = '<label class="bz-st-label" for="ea-bank" style="margin-top:12px">Bank</label><select id="ea-bank" class="bz-st-input"><option value="">Loading banks…</option></select><label class="bz-st-label" for="ea-acct" style="margin-top:10px">Account number</label><input id="ea-acct" class="bz-st-input" inputmode="numeric" maxlength="10" placeholder="10 digits"><p class="bz-st-note" id="ea-name"></p><button type="button" class="bz-st-btn bz-st-btn-primary" id="ea-save" disabled>Save</button>';
-          var bs = $("#ea-bank", view), banks = [];
-          api("GET", "/api/partner/banks").then(function (r) { banks = r.banks || []; bs.innerHTML = '<option value="">Choose your bank</option>' + banks.map(function (b) { return '<option value="' + esc(b.code) + '">' + esc(b.name) + "</option>"; }).join(""); }).catch(function () { bs.innerHTML = '<option value="">Couldn\'t load banks</option>'; });
-          function check() { var n = $("#ea-acct", view).value.trim(), nm = $("#ea-name", view), sv = $("#ea-save", view); sv.disabled = true; nm.textContent = ""; if (!/^\d{10}$/.test(n) || !bs.value) return; nm.textContent = "Checking…"; api("POST", "/api/partner/resolve", { bank_code: bs.value, account_number: n }).then(function (r) { nm.innerHTML = "Account name: <strong>" + esc(r.accountName) + "</strong>. Is this you?"; sv.disabled = false; }).catch(function (e) { nm.textContent = e.message; }); }
-          $("#ea-acct", view).oninput = check; bs.onchange = check;
-          $("#ea-save", view).onclick = function () { var b = this; b.disabled = true; api("POST", "/api/partner/payout-details", { bank_code: bs.value, bank_name: bs.options[bs.selectedIndex].text, account_number: $("#ea-acct", view).value.trim() }).then(function () { toast("Saved."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); };
-        } else {
-          box.innerHTML = '<label class="bz-st-label" for="ea-lbl" style="margin-top:12px">How should we pay you?</label><input id="ea-lbl" class="bz-st-input" maxlength="60" placeholder="e.g. Bank transfer, mobile money, Wise"><label class="bz-st-label" for="ea-txt" style="margin-top:10px">Your details</label><textarea id="ea-txt" class="bz-st-input" rows="4" maxlength="300" placeholder="Name, account or phone number, bank or network"></textarea><button type="button" class="bz-st-btn bz-st-btn-primary" id="ea-save2" style="margin-top:10px">Save</button>';
-          $("#ea-save2", view).onclick = function () { var b = this; b.disabled = true; api("POST", "/api/partner/payout-details", { label: $("#ea-lbl", view).value, details: $("#ea-txt", view).value }).then(function () { toast("Saved."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); };
-        }
-      }
-      var o1 = $("#ea-det-open", view), o2 = $("#ea-det-open2", view); if (o1) o1.onclick = openDetails; if (o2) o2.onclick = openDetails;
-
-      api("GET", "/api/partner/referrals").then(function (r) {
-        if (c.stale()) return; var el = $("#ea-refs", view); if (!el) return;
-        el.innerHTML = (r.referrals || []).length ? r.referrals.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + esc(x.name) + '</strong><small>Joined ' + esc(fmtDate(x.joined)) + "</small></div>" + '<span class="bz-st-pill ' + (x.onPlan ? "green" : "") + '">' + (x.onPlan ? "On a plan" : "Free") + "</span>" + (x.earned > 0 ? "<strong>" + ngn(x.earned) + "</strong>" : "") + "</div>"; }).join("") : '<p class="bz-st-note">Nobody yet. Share your link to get started.</p>';
-      }).catch(function () { var el = $("#ea-refs", view); if (el) el.innerHTML = '<p class="bz-st-note">Couldn\'t load this right now.</p>'; });
-      api("GET", "/api/partner/history").then(function (r) {
-        if (c.stale()) return; var el = $("#ea-hist", view); if (!el) return;
-        el.innerHTML = (r.entries || []).length ? r.entries.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + (x.amount_ngn < 0 ? "−" : "+") + ngn(Math.abs(x.amount_ngn)) + "</strong><small>" + esc(x.memo || cap(x.kind)) + " · " + esc(fmtDate(x.created_at)) + "</small></div><span class=\"bz-st-pill " + (x.status === "available" || x.status === "done" ? "green" : "") + '">' + esc(STATUS_WORDS[x.status] || x.status) + "</span></div>"; }).join("") : '<p class="bz-st-note">Your first earning will show here.</p>';
-      }).catch(function () { var el = $("#ea-hist", view); if (el) el.innerHTML = '<p class="bz-st-note">Couldn\'t load this right now.</p>'; });
-    }).catch(function (e) { if (!c.stale()) view.innerHTML = '<div class="bz-st-card bz-st-center"><p>' + esc(e.message || "This didn't load.") + '</p><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="retry">Try again</button></div>'; });
-  };
-
-  /* ---- Plan ---- */
-  PAGES.plan = function (view) {
-    var pl = S.plan || { planId: "free", limits: {} }, L = pl.limits || {}, st = S.stats || {}, ps = S.ps, used = (st.products || 0) + (st.services || 0);
-    function meter(label, usedN, max) {
-      var unl = Number(max) < 0, pct = unl ? 8 : Math.min(100, Math.round(usedN / Math.max(1, Number(max)) * 100));
-      return '<div class="bz-pl-m"><div class="bz-pl-m-t"><span>' + label + "</span><strong>" + usedN + " / " + lim(max) + '</strong></div><div class="bz-st-bar"><span style="width:' + pct + '%"></span></div></div>';
-    }
-    var sub = ps && ps.subscription, line = "";
-    if (ps) {
-      if (ps.paused) line = "Paused for now. Your remaining days are kept.";
-      else if (ps.trial.active) line = "Free trial · " + ps.trial.daysLeft + " day" + (ps.trial.daysLeft === 1 ? "" : "s") + " left";
-      else if (sub) line = (sub.auto_renew ? "Renews on " : "Ends on ") + fmtDate(sub.current_period_end);
-      else line = ps.planId === "free" ? "You're on the free plan" : "Your plan is active";
-    }
-    var free = !ps || ps.planId === "free";
-    var html = alertHtml() +
-      '<section class="bz-st-card bz-pl-hero"><span class="bz-st-pill gold">Your plan</span><h2>' + esc(planName()) + "</h2>" + (line ? '<p class="bz-st-note">' + esc(line) + "</p>" : '<p class="bz-st-note">Upgrade any time. Your limits go up straight away.</p>') +
-      '<button type="button" class="bz-st-btn bz-st-btn-gold" data-act="upgrade">' + ic("plan", 18) + "<span>" + (free ? "Choose a plan" : "Change or renew my plan") + "</span></button>" +
-      (ps && ps.trial.eligible ? '<div style="height:10px"></div><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="trial">Try ' + esc(ps.trial.planLabel || "Premium") + " free for " + ps.trial.days + " days</button>" : "") + "</section>";
-    if (sub) {
-      html += '<section class="bz-st-card"><h3 class="bz-st-h3">How you pay</h3><div class="bz-pl-facts"><div><span>Plan</span><strong>' + esc(cap(sub.plan_id)) + '</strong></div><div><span>Every</span><strong>' + (sub.billing === "monthly" ? "Month" : sub.billing === "semiannual" ? "6 months" : "Year") + "</strong></div><div><span>Card</span><strong>" + (sub.card_last4 ? "•••• " + esc(sub.card_last4) : "Paid by WhatsApp") + "</strong></div></div>" +
-        '<p class="bz-st-note" style="margin-top:12px">' + (sub.auto_renew ? "It renews by itself. Turn that off and your plan stays on until " + esc(fmtDate(sub.current_period_end)) + "." : "It will not renew by itself. Your plan stays on until " + esc(fmtDate(sub.current_period_end)) + ".") + "</p>" +
-        '<div class="bz-st-row" style="justify-content:flex-start">' + (sub.card_last4 ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="' + (sub.auto_renew ? "auto-renew-off" : "auto-renew-on") + '">' + (sub.auto_renew ? "Turn off auto-renew" : "Turn on auto-renew") + "</button>" +
-          '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="remove-card">Remove my card</button>' : "") +
-        '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="upgrade">' + (sub.card_last4 ? "Use a different card or pay by transfer" : "Renew or change my plan") + "</button></div></section>";
-    }
-    html += '<section class="bz-st-card"><h3 class="bz-st-h3">What you can do</h3>' + meter("Items (products + services)", used, L.max_products == null ? 5 : L.max_products) + meter("Collections", st.collections || 0, L.max_collections == null ? 2 : L.max_collections) +
-      '<div class="bz-pl-facts"><div><span>Photos per item</span><strong>' + (L.max_images_per_product == null ? 1 : lim(L.max_images_per_product)) + "</strong></div><div><span>Items per collection</span><strong>" + (L.max_items_per_collection == null ? 25 : lim(L.max_items_per_collection)) + "</strong></div><div><span>Video on items</span><strong>" + (L.video_allowed ? "Included" : "Not included") + "</strong></div></div></section>";
-    view.innerHTML = html;
-  };
-
-  /* ------------------------------ actions (one delegated listener) ------------------------------ */
-  root.addEventListener("click", function (e) {
-    var goEl = e.target.closest("[data-go]");
-    if (goEl && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(goEl.dataset.go); return; }
-    var a = e.target.closest("[data-act]"); if (!a) { var bo = e.target.closest("[data-boost]"); if (bo) boostScope(bo.dataset.boost); return; }
-    var act = a.dataset.act, p = S.p;
-    if (act === "reload") return location.reload();
-    if (act === "retry" || act === "refresh") return refreshPage();
-    if (act === "trial") {
-      if (W.LiyogPlansUI && W.LiyogPlansUI.openTrialPitch) return W.LiyogPlansUI.openTrialPitch(p, W.LiyogStudioHooks.afterPlanChange);
-      a.disabled = true;
-      return api("POST", "/api/plans/trial/start", { profile_id: p.id }).then(function () { toast("Your free trial has started!"); W.LiyogStudioHooks.afterPlanChange(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; });
-    }
-    if (act === "bd-dismiss") { bdHide(a.dataset.id); var strip = $("#bd-strip"); if (S.page === "board") return mountPage("board"); if (strip) return paintStrip(strip.parentNode || document); return; }
-    if (act === "bd-reset") { bdReset(); return mountPage("board"); }
-    if (act === "accept-terms") {
-      var tb = $("#ea-terms2"); if (!tb || !tb.checked) return toast("Please tick that you agree.", "err");
-      a.disabled = true;
-      return api("POST", "/api/partner/accept-terms", { accept: true }).then(function () { toast("Thank you!"); mountPage("earn"); }).catch(function (er) { toast(er.message, "err"); a.disabled = false; });
-    }
-    if (act === "remove-card") {
-      if (!window.confirm("Remove your saved card? Your plan stays on until the end of what you paid for, and then it won't renew by itself.")) return;
-      a.disabled = true;
-      return api("POST", "/api/plans/remove-card", { profile_id: p.id }).then(function () { toast("Your card was removed."); W.LiyogStudioHooks.afterPlanChange(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; });
-    }
-    if (act === "copy-code") { var cin = $("#rf-code"); return copyText(cin ? cin.value : "").then(function () { toast("Code copied!"); }, function () { window.prompt("Copy this code", cin ? cin.value : ""); }); }
-    if (act === "auto-renew-off" || act === "auto-renew-on") {
-      a.disabled = true;
-      return api("POST", "/api/plans/auto-renew", { profile_id: p.id, on: act === "auto-renew-on" }).then(function () { toast(act === "auto-renew-on" ? "Auto-renew is on." : "Auto-renew is off. Your plan stays on until the end of what you paid for."); W.LiyogStudioHooks.afterPlanChange(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; });
-    }
-    if (act === "add") return openForm(null, function () { if (S.page === "items") mountPage("items"); });
-    if (act === "upgrade") { var t = window.LiyogTiersUI; return t ? t.openUpgradeSheet(p) : toast("Upgrades didn't load. Please refresh.", "error"); }
-    if (act === "insights") { var bu = window.LiyogBoostUI; return bu && bu.openInsights ? bu.openInsights(p) : toast("Insights didn't load. Please refresh.", "error"); }
-    if (act === "share-page") return shareLink(location.origin + "/b/" + p.slug, p.business_name + " | BiziPlex", p.tagline || "Discover " + p.business_name + " on BiziPlex");
-    if (act === "copy-ref") { var inp = $("#rf-link"); return copyText(inp ? inp.value : "").then(function () { toast("Link copied!"); }, function () { window.prompt("Copy this link", inp ? inp.value : ""); }); }
-    if (act === "share-ref") { var l = $("#rf-link"); return shareLink(l ? l.value : "", "Join me on BiziPlex", "Create your free brand profile on BiziPlex."); }
-    if (act === "referrals-list") { var ow = OW(); return ow && ow.openReferralsSheet ? ow.openReferralsSheet(p) : toast("The list didn't load. Please refresh.", "error"); }
-  });
-  function boostScope(scope) {
-    var bu = window.LiyogBoostUI; if (!bu) return toast("Boosting didn't load. Please refresh.", "error");
-    bu.openBoostSheet(S.p, { scope: scope });
+  /* ---- Partners ---- */
+  var PSTATUS = "", PQ = "";
+  function partners(pane) {
+    pane.innerHTML = '<p class="sub">Everyone in BiziPartner. Open a partner to see their earnings, who they brought, and to pause, block or fix anything.</p><div class="card"><b>Money switches</b><div class="hint">Turn any of these off at any moment. Nothing is lost: earnings just wait.</div>' +
+      (WO ? SW.map(function (x) { var on = !!WO.switches[x[0]]; return '<div class="row item" style="justify-content:space-between"><span>' + esc(x[1]) + '</span><button class="btn sm ' + (on ? "" : "ghost") + '" data-sw="' + x[0] + '" data-on="' + (on ? 1 : 0) + '">' + (on ? "ON" : "OFF") + "</button></div>"; }).join("") : "Loading…") + '</div>' +
+      (WO ? '<div class="stats"><div class="stat"><b>' + ngn(WO.totals.owedAvailable) + '</b>owed and ready</div><div class="stat"><b>' + ngn(WO.totals.pending) + '</b>in the waiting period</div><div class="stat"><b>' + ngn(WO.totals.locked) + '</b>waiting for free partners to upgrade</div><div class="stat"><b>' + ngn(WO.totals.review) + '</b>under your review (' + WO.totals.reviewCount + ')</div><div class="stat"><b>' + ngn(WO.totals.paidOut) + '</b>paid out so far</div><div class="stat"><b>' + ngn(WO.totals.spent) + '</b>spent on plans and boosts</div></div>' : "") +
+      '<div class="card"><b>Attach a referral by hand</b><div class="hint">When a link failed: tell us the new brand and who invited them. Use "Remove referrer" if it was wrong.</div><div style="height:8px"></div><label>New brand (its link)</label><input id="ar-s" placeholder="e.g. zion-store" autocapitalize="none"><div style="height:8px"></div><label>Referrer code (or their brand link)</label><input id="ar-c" placeholder="e.g. ojoka" autocapitalize="none"><label class="row" style="margin-top:8px;font-weight:500"><input type="checkbox" id="ar-p" style="width:22px;min-height:22px"> Also credit payments this brand already made</label><label class="row" style="margin-top:4px;font-weight:500"><input type="checkbox" id="ar-r" style="width:22px;min-height:22px"> Replace an existing referrer</label><div class="row" style="margin-top:10px"><button class="btn" id="ar-go">Attach</button><button class="btn ghost" id="ar-no">Remove referrer</button></div></div>' +
+      '<div class="row" style="margin:14px 0 10px"><select id="pst" style="flex:0 0 130px"><option value="">All</option><option value="active">Active</option><option value="paused">Paused</option><option value="blocked">Blocked</option></select><input id="pq" placeholder="Search name or email" style="flex:1" value="' + esc(PQ) + '"><button class="btn" id="pgo">Search</button></div><div class="card" id="plist">Loading…</div><div id="pdetail"></div>';
+    $("#pst").value = PSTATUS;
+    $("#ar-go").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/attach-referral", { slug: $("#ar-s").value.trim(), code: $("#ar-c").value.trim(), credit_past: $("#ar-p").checked, replace: $("#ar-r").checked }), "Attached.", function (d) { toast("Attached to " + d.referrer + (d.credited ? ". " + d.credited + " past payment(s) credited." : ".")); }); });
+    $("#ar-no").addEventListener("click", function (e) { if (confirm("Remove this brand's referrer? Anything it earned for that partner is taken back.")) act(e.currentTarget, api("POST", "/api/admin/attach-referral", { slug: $("#ar-s").value.trim(), action: "detach" }), "Removed."); });
+    $$("[data-sw]", pane).forEach(function (b) { b.addEventListener("click", function () { var on = b.dataset.on === "1"; if (on && !confirm("Switch this OFF?")) return; act(b, api("PUT", "/api/admin/setting", { key: b.dataset.sw, value: on ? "0" : "1" }), "Saved.", function () { WO.switches[b.dataset.sw] = on ? 0 : 1; partners(pane); }); }); });
+    $("#pgo").addEventListener("click", function () { PSTATUS = $("#pst").value; PQ = $("#pq").value.trim(); partners(pane); });
+    api("GET", "/api/admin/partners?status=" + PSTATUS + "&q=" + encodeURIComponent(PQ)).then(function (d) {
+      $("#plist").innerHTML = d.partners.length ? d.partners.map(function (p) { return '<div class="item"><b>' + esc(p.display_name || p.email || p.user_id) + '</b> <span class="pill ' + (p.status === "active" ? "g" : p.status === "paused" ? "o" : "r") + '">' + esc(p.status) + '</span><small>' + esc(p.email || "") + " · " + esc(p.country_code || "") + " · joined " + fdate(p.activated_at) + " · brought " + p.referred + '</small><small>Ready ' + ngn(p.spendable) + " · waiting " + ngn(p.pending) + " · locked " + ngn(p.locked) + (p.review ? " · <b>review " + ngn(p.review) + "</b>" : "") + " · earned " + ngn(p.lifetime) + '</small><div class="row" style="margin-top:8px"><button class="btn sm" data-open="' + esc(p.user_id) + '">Open</button></div></div>'; }).join("") : "No partners yet.";
+      $$("[data-open]", pane).forEach(function (b) { b.addEventListener("click", function () { partnerDetail(b.dataset.open); }); });
+    }).catch(function (e) { $("#plist").textContent = e.message; });
   }
-  root.addEventListener("change", function (e) {
-    var sw = e.target.closest("[data-switch]");
-    if (sw) { if (S.dirty && !window.confirm("You have changes that aren't saved. Switch anyway?")) { renderSide(); return; } S.dirty = false; location.assign("/studio/" + encodeURIComponent(sw.value)); }
-  });
-  // pictures that fail to load swap to a calm placeholder instead of a broken icon
-  root.addEventListener("error", function (e) {
-    var im = e.target; if (!im || im.tagName !== "IMG" || !im.classList.contains("bz-img")) return;
-    var ph = document.createElement("span"); ph.className = "bz-it-ph"; ph.innerHTML = ic("items", 26); if (im.parentNode) im.replaceWith(ph);
-  }, true);
+  function partnerDetail(uid) {
+    var box = $("#pdetail"); box.innerHTML = '<div class="card">Loading…</div>'; box.scrollIntoView({ behavior: "smooth" });
+    api("GET", "/api/admin/partner?user_id=" + encodeURIComponent(uid)).then(function (d) {
+      var p = d.partner, b = d.balances;
+      box.innerHTML = '<h2>' + esc(p.display_name || p.email) + '</h2><div class="card"><span class="pill ' + (p.status === "active" ? "g" : p.status === "paused" ? "o" : "r") + '">' + esc(p.status) + '</span>' + esc(p.email || "") + '<small class="hint">Ready ' + ngn(b.spendable) + " · waiting " + ngn(b.pending) + " · locked " + ngn(b.locked) + " · review " + ngn(b.review) + " · paid out " + ngn(b.paidOut) + " · spent " + ngn(b.spent) + (p.blocked_reason ? " · blocked: " + esc(p.blocked_reason) : "") + '</small>' +
+        '<div class="row" style="margin-top:10px">' + (p.status === "active" ? '<button class="btn sm ghost" data-pa="pause">Pause</button>' : '<button class="btn sm" data-pa="resume">Resume</button>') + (p.status === "blocked" ? '<button class="btn sm" data-pa="unblock">Unblock</button>' : '<button class="btn sm red" data-pa="block">Block</button>') + '<button class="btn sm ghost" data-pa="release_review">Release review</button><button class="btn sm ghost" data-pa="reject_review">Reject review</button></div>' +
+        '<div class="row" style="margin-top:10px"><input id="prate" placeholder="Own rate % (empty = by plan)" value="' + (p.rate_override_bp != null ? p.rate_override_bp / 100 : "") + '" inputmode="decimal" style="flex:1"><button class="btn sm" id="prs">Save rate</button></div>' +
+        '<div class="row" style="margin-top:10px"><input id="pad" placeholder="Adjust ₦ (minus takes away)" inputmode="decimal" style="flex:1"><input id="par" placeholder="Reason" style="flex:1"><button class="btn sm" id="pab">Adjust</button></div>' +
+        '<div class="row" style="margin-top:10px"><input id="pdr" placeholder="Pay directly ₦ (any time, any amount)" inputmode="decimal" style="flex:1"><input id="pdf" placeholder="Reference" style="flex:1"><button class="btn sm gold" id="pdb">Pay now</button></div><div class="hint">"Pay now" records money you sent by hand, ignoring the minimum, the window and the fee.</div></div>' +
+        '<h2>Brought by this partner</h2><div class="card">' + (d.referrals.length ? d.referrals.map(function (r) { return '<div class="item"><b>' + esc(r.business_name) + '</b> <small style="display:inline">/' + esc(r.slug) + "</small> " + (r.flag ? '<span class="pill r">marked fake</span>' : r.tier_id ? '<span class="pill g">on a plan</span>' : '<span class="pill">free</span>') + '<small>joined ' + fdate(r.created_at) + " · earned " + ngn(r.earned) + '</small><div class="row" style="margin-top:6px">' + (r.flag ? '<button class="btn sm ghost" data-fl="clear" data-id="' + r.id + '">Not fake</button>' : '<button class="btn sm red" data-fl="fake" data-id="' + r.id + '">Mark as not real</button>') + '<a class="btn sm ghost" style="text-decoration:none;display:inline-flex;align-items:center" target="_blank" href="/b/' + esc(r.slug) + '">View</a></div></div>'; }).join("") : "Nobody yet.") + "</div>" +
+        '<h2>Recent earnings</h2><div class="card">' + (d.entries.length ? d.entries.map(function (e) { return '<div class="item"><b>' + (e.amount_ngn < 0 ? "−" : "+") + ngn(Math.abs(e.amount_ngn)) + '</b> <span class="pill ' + (["available", "done"].indexOf(e.status) >= 0 ? "g" : e.status === "review" ? "o" : ["reversed", "void", "expired"].indexOf(e.status) >= 0 ? "r" : "") + '">' + esc(e.status) + "</span> " + esc(e.kind) + "<small>" + esc(e.memo || "") + " · " + fdate(e.created_at) + (e.available_at ? " · ready " + fdate(e.available_at) : "") + "</small></div>"; }).join("") : "Nothing yet.") + "</div>";
+      $$("[data-pa]", box).forEach(function (x) { x.addEventListener("click", function () { var a = x.dataset.pa, body = { user_id: uid, action: a }; if (a === "block") { var r = prompt("Why? (kept in the record)"); if (r === null) return; body.reason = r; } act(x, api("POST", "/api/admin/partner-action", body), "Done.", function () { partnerDetail(uid); }); }); });
+      $("#prs").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/partner-action", { user_id: uid, action: "set_rate", percent: $("#prate").value.trim() }), "Saved."); });
+      $("#pab").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/partner-action", { user_id: uid, action: "adjust", amount_ngn: $("#pad").value.trim(), reason: $("#par").value.trim() }), "Adjusted.", function () { partnerDetail(uid); }); });
+      $("#pdb").addEventListener("click", function (e) { if (confirm("Record a direct payment to this partner?")) act(e.currentTarget, api("POST", "/api/admin/payout-direct", { user_id: uid, amount_ngn: $("#pdr").value.trim(), reference: $("#pdf").value.trim(), mode: "paid" }), "Recorded as paid.", function () { partnerDetail(uid); }); });
+      $$("[data-fl]", box).forEach(function (x) { x.addEventListener("click", function () { var a = x.dataset.fl, reason = ""; if (a === "fake") { reason = prompt("Why is this brand not real?") || ""; if (!reason) return; } act(x, api("POST", "/api/admin/referral-flag", { profile_id: x.dataset.id, action: a, reason: reason }), a === "fake" ? "Marked. Its earnings were taken back." : "Cleared.", function () { partnerDetail(uid); }); }); });
+    }).catch(function (e) { box.innerHTML = '<div class="card">' + esc(e.message) + "</div>"; });
+  }
 
-  /* ------------------------------ network + safety ------------------------------ */
-  function net(on) { var el = $("#st-net"); if (el) el.hidden = on; }
-  window.addEventListener("offline", function () { net(false); });
-  window.addEventListener("online", function () { net(true); toast("You're back online."); if (S.errored) refreshPage(); });
-  window.addEventListener("popstate", function () { S.dirty = false; if (S.framed) render(true); });
-  window.addEventListener("beforeunload", function (e) { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
-  window.addEventListener("pageshow", function (e) { if (e.persisted && S.framed) refreshQuietly(); });
+  /* ---- Payouts ---- */
+  function payouts(pane) {
+    pane.innerHTML = '<p class="sub">Cash-out requests. Approve sends the bank transfer when automatic transfers are on; otherwise pay by hand with the details shown, then press "Mark paid" with your reference. Rejecting returns the money to their earnings.</p><div class="card" id="polist">Loading…</div><h2>Recent</h2><div class="card" id="porec">Loading…</div>';
+    function row(p, actions) { return '<div class="item"><b>' + esc(p.display_name || p.email || "") + '</b> <span class="pill ' + (p.status === "paid" ? "g" : ["rejected", "failed", "cancelled"].indexOf(p.status) >= 0 ? "r" : "o") + '">' + esc(p.status) + '</span>' + (p.direct ? '<span class="pill">direct</span>' : "") + '<small>' + ngn(p.net_ngn) + " to send (asked " + ngn(p.amount_ngn) + ", fee " + ngn(p.fee_ngn) + ")" + (p.display_amount ? " ≈ $" + (p.display_amount / 100).toFixed(2) : "") + " · " + esc(p.country_code || "") + " · " + fdate(p.requested_at) + (p.reference ? " · ref " + esc(p.reference) : "") + '</small>' + (p.details ? '<small><b>Send to:</b> ' + esc(p.bank_name || "") + " · " + esc(p.account_name || "") + " · " + esc(p.details) + "</small>" : "") + (actions || "") + "</div>"; }
+    api("GET", "/api/admin/payouts?status=open").then(function (d) {
+      $("#polist").innerHTML = d.payouts.length ? d.payouts.map(function (p) { return row(p, '<div class="row" style="margin-top:8px"><button class="btn sm" data-ap="' + p.id + '">Approve</button><button class="btn sm gold" data-pd="' + p.id + '">Mark paid</button><button class="btn sm red" data-rj="' + p.id + '">Reject</button></div>'); }).join("") : "No cash-outs waiting.";
+      $$("[data-ap]", pane).forEach(function (b) { b.addEventListener("click", function () { act(b, api("POST", "/api/admin/payout-action", { id: b.dataset.ap, action: "approve" }), "Approved.", load); }); });
+      $$("[data-pd]", pane).forEach(function (b) { b.addEventListener("click", function () { var ref = prompt("Your payment reference (from your bank)"); if (!ref) return; act(b, api("POST", "/api/admin/payout-action", { id: b.dataset.pd, action: "paid", reference: ref }), "Marked paid.", load); }); });
+      $$("[data-rj]", pane).forEach(function (b) { b.addEventListener("click", function () { var n = prompt("Reason (the partner will see it)"); if (n === null) return; act(b, api("POST", "/api/admin/payout-action", { id: b.dataset.rj, action: "reject", note: n }), "Rejected. Money returned to their earnings.", load); }); });
+    }).catch(function (e) { $("#polist").textContent = e.message; });
+    api("GET", "/api/admin/payouts?status=all").then(function (d) { $("#porec").innerHTML = d.payouts.length ? d.payouts.slice(0, 25).map(function (p) { return row(p); }).join("") : "Nothing yet."; }).catch(function (e) { $("#porec").textContent = e.message; });
+  }
 
-  // what the profile editor calls after a successful save (instead of reloading the whole page)
-  window.LiyogStudioHooks = {
-    afterPlanChange: function () { bust("g:"); bust("items:"); try { sessionStorage.removeItem(ssKey(S.slug)); } catch (e) {} refreshQuietly(); if (S.page !== "home") mountPage(S.page); },
-    afterProfileSave: function (data) {
-      S.dirty = false; bust("g:");
-      try { sessionStorage.removeItem(ssKey(S.slug)); } catch (e) {}
-      if (data && data.newSlug) { location.assign("/studio/" + encodeURIComponent(data.newSlug) + "/profile"); return; }
-      refreshQuietly(); toast("Saved! Your changes are live.");
+  /* ---- Brands on each plan, with pause / resume / revoke ---- */
+  function brands(pane) {
+    var views = CFG.plans.map(function (p) { return [p.plan_id, p.label + " (" + (CFG.planCounts[p.plan_id] || 0) + ")"]; }).concat([["trial", "On trial (" + CFG.trialing + ")"], ["paused", "Paused (" + CFG.paused + ")"]]);
+    pane.innerHTML = '<div class="tabs" style="margin-top:0">' + views.map(function (v) { return '<button data-v="' + v[0] + '" class="' + (v[0] === PLANVIEW ? "on" : "") + '">' + esc(v[1]) + "</button>"; }).join("") + '</div><div class="row" style="margin-bottom:10px"><input id="bq" placeholder="Search by brand name or link" value="' + esc(QUERY) + '" style="flex:1"><button class="btn" id="bs">Search</button></div><div class="card" id="bl">Loading…</div>';
+    $$("[data-v]", pane).forEach(function (b) { b.addEventListener("click", function () { PLANVIEW = b.dataset.v; brands(pane); }); });
+    $("#bs").addEventListener("click", function () { QUERY = $("#bq").value.trim(); brands(pane); });
+    api("GET", "/api/admin/plan-brands?plan_id=" + encodeURIComponent(PLANVIEW) + (QUERY ? "&q=" + encodeURIComponent(QUERY) : "")).then(function (d) {
+      $("#bl").innerHTML = d.brands.length ? d.brands.map(function (b) {
+        var ends = b.paused_at ? "paused " + fdate(b.paused_at) : b.trial_tier_id ? "trial ends " + fdate(b.trial_ends_at) : b.period_end ? "ends " + fdate(b.period_end) + (b.auto_renew ? " (renews)" : " (no renewal)") : b.grant_tier_id ? "gift " + (b.grant_ends_at ? "until " + fdate(b.grant_ends_at) : "for good") : "";
+        return '<div class="item"><b>' + esc(b.business_name) + '</b> <small style="display:inline">/' + esc(b.slug) + '</small>' + (b.sub_status ? ' <span class="pill ' + (b.sub_status === "active" ? "g" : "o") + '">' + esc(b.sub_status) + "</span>" : "") + (b.paused_at ? ' <span class="pill o">paused</span>' : "") +
+          "<small>" + [b.billing && "pays " + b.billing, b.last_paid && "last paid " + fdate(b.last_paid), ends].filter(Boolean).map(esc).join(" · ") + '</small><div class="row" style="margin-top:8px">' +
+          (b.paused_at ? '<button class="btn sm" data-a="resume" data-s="' + esc(b.slug) + '">Resume</button>' : '<button class="btn sm ghost" data-a="pause" data-s="' + esc(b.slug) + '">Pause</button>') +
+          '<button class="btn sm red" data-a="revoke" data-s="' + esc(b.slug) + '">Remove plan</button><a class="btn sm ghost" style="text-decoration:none;display:inline-flex;align-items:center" target="_blank" href="/b/' + esc(b.slug) + '">View page</a></div></div>';
+      }).join("") + (d.next ? '<p class="hint">Showing the first 50. Use the search to find others.</p>' : "") : "No brands here.";
+      $$("[data-a]", pane).forEach(function (b) { b.addEventListener("click", function () {
+        var a = b.dataset.a, body = { slug: b.dataset.s, action: a };
+        if (a === "revoke") { if (!confirm("Remove every paid/trial/gift plan from this brand? Items beyond the free limit will be hidden (nothing deleted).")) return; body.revoke_base = confirm("Also remove the plan they own for good (an old one-time purchase)? OK = yes, Cancel = keep it."); }
+        else if (a === "pause" && !confirm("Pause this plan? Benefits and billing stop; the remaining days are kept.")) return;
+        act(b, api("POST", "/api/admin/plan-action", body), "Done.", load);
+      }); });
+    }).catch(function (e) { $("#bl").textContent = e.message; });
+  }
+
+  /* ---- Settings ---- */
+  function settings(pane) {
+    var groups = {}; CFG.settings.forEach(function (s) { (groups[s.group] = groups[s.group] || []).push(s); });
+    pane.innerHTML = Object.keys(groups).map(function (g) {
+      return "<h2>" + esc(g) + "</h2>" + groups[g].map(function (s) {
+        var input = s.type === "bool" ? '<select data-k="' + s.key + '"><option value="1"' + (s.parsed ? " selected" : "") + '>On</option><option value="0"' + (!s.parsed ? " selected" : "") + ">Off</option></select>"
+          : s.type === "plan" ? '<select data-k="' + s.key + '">' + planOptions(false, s.value) + "</select>"
+          : s.type === "choice" ? '<select data-k="' + s.key + '">' + s.options.map(function (o) { return '<option value="' + o + '"' + (o === s.value ? " selected" : "") + ">" + o.replace(/_/g, " ") + "</option>"; }).join("") + "</select>"
+          : s.type === "text" ? '<textarea data-k="' + s.key + '" maxlength="' + (s.max || 300) + '">' + esc(s.value) + "</textarea>"
+          : '<input data-k="' + s.key + '" value="' + esc(s.value) + '"' + (s.type === "int" ? ' inputmode="numeric"' : "") + (s.type === "date" ? ' placeholder="e.g. 2027-12-31 (empty = for good)"' : "") + ">";
+        return '<div class="card"><label>' + esc(s.label) + (s.type === "int" ? '<span class="hint">From ' + s.min + " to " + s.max + "</span>" : "") + '</label><div class="row">' + input + '<button class="btn" data-save="' + s.key + '">Save</button></div></div>';
+      }).join("");
+    }).join("");
+    $$("[data-save]", pane).forEach(function (b) { b.addEventListener("click", function () { var k = b.dataset.save, el = $('[data-k="' + k + '"]', pane); act(b, api("PUT", "/api/admin/setting", { key: k, value: el.value }), "Saved."); }); });
+  }
+
+  /* ---- Plans & limits (with remove) ---- */
+  function limits(pane) {
+    var keys = {}; CFG.limits.forEach(function (l) { keys[l.limit_key] = 1; });
+    var ks = Object.keys(keys).sort(), val = {}; CFG.limits.forEach(function (l) { val[l.plan_id + "|" + l.limit_key] = l.value; });
+    pane.innerHTML = '<p class="sub">What each plan allows. -1 means unlimited. Add any new kind of limit (BiziFeed, BiziChat, escrow...) and your code can read it by its name.</p><div class="card wrap"><table><tr><th>Limit</th>' + CFG.plans.map(function (p) { return "<th>" + esc(p.label) + "</th>"; }).join("") + "<th></th></tr>" +
+      ks.map(function (k) { return "<tr><td>" + esc(k) + "</td>" + CFG.plans.map(function (p) { var v = val[p.plan_id + "|" + k]; return '<td><input inputmode="numeric" style="min-width:70px" data-p="' + p.plan_id + '" data-l="' + k + '" value="' + (v == null ? "" : v) + '"></td>'; }).join("") + '<td><button class="btn sm red" data-rm="' + esc(k) + '">Remove</button></td></tr>'; }).join("") + "</table></div>" +
+      '<h2>Add a new limit</h2><div class="card"><label>Name (small letters, numbers and _)</label><input id="nl" placeholder="e.g. bizifeed_posts_per_day"><div style="height:10px"></div><label>Value for the Free plan</label><input id="nv" inputmode="numeric" placeholder="e.g. 3"><div style="height:12px"></div><button class="btn" id="na">Add</button></div>';
+    $$("input[data-l]", pane).forEach(function (i) { i.addEventListener("change", function () { if (i.value.trim() === "") return; api("PUT", "/api/admin/limit", { plan_id: i.dataset.p, limit_key: i.dataset.l, value: i.value.trim() }).then(function (d) { toast("Saved. " + (d.note || "")); }).catch(function (e) { toast(e.message, true); }); }); });
+    $$("[data-rm]", pane).forEach(function (b) { b.addEventListener("click", function () { if (confirm("Remove the limit '" + b.dataset.rm + "' from EVERY plan?")) act(b, api("DELETE", "/api/admin/limit", { plan_id: "*", limit_key: b.dataset.rm }), "Removed.", load); }); });
+    $("#na").addEventListener("click", function (e) { act(e.currentTarget, api("PUT", "/api/admin/limit", { plan_id: "free", limit_key: $("#nl").value.trim(), value: $("#nv").value.trim() }), "Added. Now set it for the other plans.", load); });
+  }
+
+  /* ---- Prices ---- */
+  function prices(pane) {
+    var bl = { monthly: "Monthly", quarterly: "3 months", semiannual: "6 months", yearly: "Yearly" };
+    var countryOpts = CFG.countries.map(function (c) { return '<option value="' + c.country_code + '" data-cur="' + esc(c.currency) + '">' + esc(c.name) + " (" + c.country_code + ", " + esc(c.currency) + ")</option>"; }).join("") + '<option value="USD" data-cur="USD">Everywhere else (USD)</option>';
+    pane.innerHTML = '<p class="sub">What each plan costs. Type the price the way you say it (2000 means 2,000). People who already subscribed keep their price.</p><div class="card wrap"><table><tr><th>Plan</th><th>Pays</th><th>Country</th><th>Price</th><th></th></tr>' +
+      (CFG.prices.map(function (p) { return "<tr><td>" + esc(p.plan_id) + "</td><td>" + (bl[p.billing] || p.billing) + "</td><td>" + esc(p.country_code) + "</td><td>" + esc(p.currency) + " " + (p.amount / 100).toLocaleString() + (p.is_active ? "" : " (off)") + '</td><td><button class="btn sm red" data-del="' + esc(p.plan_id + "|" + p.billing + "|" + p.country_code) + '">Remove</button></td></tr>'; }).join("") || '<tr><td colspan="5">No prices yet. Add the first one below.</td></tr>') + "</table></div>" +
+      '<h2>Add or change a price</h2><div class="card"><label>Plan</label><select id="pp">' + planOptions(false) + '</select><div style="height:10px"></div><label>How often</label><select id="pb">' + Object.keys(bl).map(function (k) { return '<option value="' + k + '">' + bl[k] + "</option>"; }).join("") + '</select><div style="height:10px"></div><label>Country</label><select id="pc">' + countryOpts + '</select><div class="hint">Need another country? Add it on the "Countries & banks" tab first.</div><div style="height:10px"></div>' +
+      '<label>Currency</label><input id="pcur" value="' + esc((CFG.countries[0] || {}).currency || "NGN") + '" maxlength="3" autocapitalize="characters"><div style="height:10px"></div><label>Price</label><input id="pa" inputmode="decimal" placeholder="e.g. 2000"><div style="height:10px"></div>' +
+      '<label>Exact amount in Naira (optional)</label><input id="pn" inputmode="decimal" placeholder="Only for countries outside Nigeria"><div class="hint">Leave empty to convert automatically at the live rate.</div><div style="height:12px"></div><button class="btn" id="ps">Save price</button></div>';
+    $("#pc").addEventListener("change", function () { var o = this.options[this.selectedIndex]; $("#pcur").value = o.dataset.cur || "USD"; });
+    $("#ps").addEventListener("click", function (e) {
+      var a = Math.round(parseFloat($("#pa").value) * 100), n = $("#pn").value.trim() ? Math.round(parseFloat($("#pn").value) * 100) : null;
+      if (!(a > 0)) return toast("Type the price first.", true);
+      act(e.currentTarget, api("PUT", "/api/admin/price", { plan_id: $("#pp").value, billing: $("#pb").value, country_code: $("#pc").value, currency: $("#pcur").value.trim().toUpperCase(), amount: a, ngn_amount: n }), "Saved.", load);
+    });
+    $$("[data-del]", pane).forEach(function (b) { b.addEventListener("click", function () { var x = b.dataset.del.split("|"); if (confirm("Remove this price?")) act(b, api("DELETE", "/api/admin/price", { plan_id: x[0], billing: x[1], country_code: x[2] }), "Removed.", load); }); });
+  }
+
+  /* ---- Countries, exchange rates, bank accounts ---- */
+  function countries(pane) {
+    pane.innerHTML = '<p class="sub">Countries with their own local price. Everyone else sees the USD price. People are charged in Naira, converted at the live rate.</p><div class="card">' +
+      (CFG.countries.map(function (c) { return '<div class="item"><b>' + esc(c.name) + "</b> " + esc(c.country_code) + " · " + esc(c.currency) + (c.is_active ? ' <span class="pill g">on</span>' : ' <span class="pill o">off</span>') + '<div class="row" style="margin-top:8px"><button class="btn sm ghost" data-tg="' + c.country_code + '|' + esc(c.currency) + '|' + (c.is_active ? 0 : 1) + '">' + (c.is_active ? "Turn off" : "Turn on") + '</button><button class="btn sm red" data-dc="' + c.country_code + '">Remove</button></div></div>'; }).join("") || "None yet.") + '</div>' +
+      '<h2>Add a country</h2><div class="card"><label>Country</label><select id="cc">' + CFG.countryList.map(function (c) { return '<option value="' + c.code + '">' + esc(c.name) + " (" + c.code + ")</option>"; }).join("") + '</select><div style="height:10px"></div><label>Its money (3 letters)</label><input id="ccur" maxlength="3" placeholder="e.g. UGX" autocapitalize="characters"><div style="height:12px"></div><button class="btn" id="cadd">Add country</button></div>' +
+      '<h2>Exchange rates (backup)</h2><p class="sub">Used only if the live rate can\'t be reached: how many Naira one unit is worth.</p><div class="card">' + (CFG.fx.map(function (f) { return '<div class="item">' + esc(f.currency) + " = ₦" + Number(f.ngn_per_unit).toLocaleString() + "</div>"; }).join("") || "None yet.") + '<div class="row" style="margin-top:10px"><input id="fxc" placeholder="Currency" maxlength="3" style="flex:1" autocapitalize="characters"><input id="fxr" placeholder="Naira per 1" inputmode="decimal" style="flex:1"><button class="btn" id="fxs">Save</button></div></div>' +
+      '<h2>Bank accounts for "send to our account"</h2><p class="sub">Shown to people who choose to pay by bank transfer. Use * to show an account to everyone, or a country code to show it only there.</p><div class="card">' +
+      (CFG.banks.map(function (b) { return '<div class="item"><b>' + esc(b.bank_name) + "</b> · " + esc(b.account_number) + "<small>" + esc(b.account_name) + " · " + esc(b.currency) + " · for " + (b.country_code === "*" ? "everyone" : esc(b.country_code)) + (b.is_active ? "" : " · off") + '</small><div class="row" style="margin-top:8px"><button class="btn sm ghost" data-bt="' + b.id + '">' + (b.is_active ? "Turn off" : "Turn on") + '</button><button class="btn sm red" data-bd="' + b.id + '">Remove</button></div></div>'; }).join("") || "None yet.") + '</div>' +
+      '<div class="card"><label>Bank name</label><input id="bn"><div style="height:8px"></div><label>Account number</label><input id="bu" inputmode="numeric"><div style="height:8px"></div><label>Account name</label><input id="ba"><div style="height:8px"></div><div class="row"><div style="flex:1"><label>Money</label><input id="bc" value="NGN" maxlength="3"></div><div style="flex:1"><label>Country (* = everyone)</label><input id="bk" value="*" maxlength="2"></div></div><div style="height:8px"></div><label>Note (optional)</label><input id="bo" maxlength="160"><div style="height:12px"></div><button class="btn" id="badd">Add bank account</button></div>';
+    $("#cadd").addEventListener("click", function (e) { act(e.currentTarget, api("PUT", "/api/admin/country", { country_code: $("#cc").value, currency: $("#ccur").value.trim() }), "Added. Now set prices for it.", load); });
+    $$("[data-tg]", pane).forEach(function (b) { b.addEventListener("click", function () { var x = b.dataset.tg.split("|"); act(b, api("PUT", "/api/admin/country", { country_code: x[0], currency: x[1], is_active: Number(x[2]) }), "Saved.", load); }); });
+    $$("[data-dc]", pane).forEach(function (b) { b.addEventListener("click", function () { if (confirm("Remove this country? People there will see the USD price.")) act(b, api("DELETE", "/api/admin/country", { country_code: b.dataset.dc }), "Removed.", load); }); });
+    $("#fxs").addEventListener("click", function (e) { act(e.currentTarget, api("PUT", "/api/admin/fx", { currency: $("#fxc").value.trim(), ngn_per_unit: $("#fxr").value.trim() }), "Saved.", load); });
+    $("#badd").addEventListener("click", function (e) { act(e.currentTarget, api("PUT", "/api/admin/bank", { bank_name: $("#bn").value, account_number: $("#bu").value, account_name: $("#ba").value, currency: $("#bc").value, country_code: $("#bk").value, note: $("#bo").value }), "Added.", load); });
+    $$("[data-bt]", pane).forEach(function (b) { b.addEventListener("click", function () { var bk = CFG.banks.filter(function (x) { return String(x.id) === b.dataset.bt; })[0]; act(b, api("PUT", "/api/admin/bank", { id: bk.id, bank_name: bk.bank_name, account_number: bk.account_number, account_name: bk.account_name, currency: bk.currency, country_code: bk.country_code, note: bk.note, is_active: bk.is_active ? 0 : 1 }), "Saved.", load); }); });
+    $$("[data-bd]", pane).forEach(function (b) { b.addEventListener("click", function () { if (confirm("Remove this bank account?")) act(b, api("DELETE", "/api/admin/bank", { id: Number(b.dataset.bd) }), "Removed.", load); }); });
+  }
+
+
+  /* ---- Studio Board ---- */
+  function board(pane) {
+    var modes = { off: "Off", admin: "Written by me", ai: "Written by the AI each day" }, st = {}; CFG.settings.forEach(function (x) { st[x.key] = x; });
+    pane.innerHTML = '<p class="sub">What every brand sees under "For you" in their Studio: smart tips (worked out automatically), your own messages, and a quote of the day.</p><div class="card"><div class="row item" style="justify-content:space-between"><span>Show the board</span><select id="bd-on" style="width:110px"><option value="1">On</option><option value="0">Off</option></select></div><div class="row item" style="justify-content:space-between"><span>Tips on the home page</span><input id="bd-max" inputmode="numeric" style="width:90px" value="' + esc(st.board_max_cards ? st.board_max_cards.value : 3) + '"></div><div class="row item" style="justify-content:space-between"><span>Quote of the day</span><select id="bd-mode" style="width:200px">' + Object.keys(modes).map(function (k) { return '<option value="' + k + '">' + modes[k] + "</option>"; }).join("") + '</select></div><div class="row" style="margin-top:10px"><button class="btn" id="bd-save">Save</button></div></div>' +
+      '<h2>Quotes (one per line)</h2><div class="card"><textarea id="bd-q" placeholder="One short quote per line. A new one shows each day." style="min-height:130px"></textarea><div class="hint" id="bd-today"></div><div class="row" style="margin-top:10px"><button class="btn" id="bd-qs">Save quotes</button><button class="btn ghost" id="bd-ai">Write today\'s with the AI</button></div></div>' +
+      '<h2>Messages to brands</h2><div class="card"><label>Title</label><input id="bm-t" maxlength="90"><div style="height:8px"></div><label>Message</label><textarea id="bm-b" maxlength="600" placeholder="A tip, news, or something they should do."></textarea><div style="height:8px"></div><div class="row"><div style="flex:1"><label>Button words (optional)</label><input id="bm-ll" maxlength="30" placeholder="Read more"></div><div style="flex:1"><label>Link (/page or https://)</label><input id="bm-lu" placeholder="https://..."></div></div><div style="height:8px"></div><label>Who sees it</label><select id="bm-a"><option value="all">Everyone</option><option value="free">Brands on the Free plan</option><option value="new">New brands (first 14 days)</option><option value="partners">BiziPartners</option><option value="nopartners">People not in BiziPartner</option>' + CFG.plans.filter(function (p) { return p.plan_id !== "free"; }).map(function (p) { return '<option value="plan:' + p.plan_id + '">Brands on ' + esc(p.label) + "</option>"; }).join("") + '<option value="brand:">One brand (type its link below)</option></select><input id="bm-bl" placeholder="brand link, e.g. zion-store" style="margin-top:8px" hidden><div style="height:8px"></div><div class="row"><div style="flex:1"><label>Starts (optional)</label><input id="bm-s" placeholder="2026-12-20 08:00:00"></div><div style="flex:1"><label>Ends (optional)</label><input id="bm-e" placeholder="2026-12-31 23:59:00"></div></div><div class="row" style="margin-top:12px"><button class="btn" id="bm-save">Publish message</button></div></div><div class="card" id="bm-list">Loading…</div>';
+    $("#bd-on").value = st.board_enabled && !st.board_enabled.parsed ? "0" : "1"; $("#bd-mode").value = st.board_quote_mode ? st.board_quote_mode.value : "admin";
+    $("#bm-a").addEventListener("change", function () { $("#bm-bl").hidden = this.value !== "brand:"; });
+    $("#bd-save").addEventListener("click", function (e) { var b = e.currentTarget; b.disabled = true; Promise.all([api("PUT", "/api/admin/setting", { key: "board_enabled", value: $("#bd-on").value }), api("PUT", "/api/admin/setting", { key: "board_max_cards", value: $("#bd-max").value.trim() }), api("PUT", "/api/admin/setting", { key: "board_quote_mode", value: $("#bd-mode").value })]).then(function () { toast("Saved."); }).catch(function (x) { toast(x.message, true); }).then(function () { b.disabled = false; }); });
+    function reload() {
+      api("GET", "/api/admin/board").then(function (d) {
+        $("#bd-q").value = d.quotesText; $("#bd-today").textContent = d.today ? "Today's quote (" + d.today.source + "): " + d.today.text : "No quote today yet.";
+        $("#bm-list").innerHTML = d.messages.length ? d.messages.map(function (m) { return '<div class="item"><b>' + esc(m.title) + '</b> <span class="pill ' + (m.is_active ? "g" : "") + '">' + (m.is_active ? "live" : "hidden") + '</span><span class="pill">' + esc(m.audience) + '</span><small>' + esc(m.body) + '</small><div class="row" style="margin-top:6px"><button class="btn sm ghost" data-tg="' + m.id + '">' + (m.is_active ? "Hide" : "Show") + '</button><button class="btn sm red" data-dm="' + m.id + '">Delete</button></div></div>'; }).join("") : "No messages yet.";
+        $$("[data-tg]", pane).forEach(function (b) { b.addEventListener("click", function () { var m = d.messages.filter(function (x) { return String(x.id) === b.dataset.tg; })[0]; act(b, api("PUT", "/api/admin/board-message", { id: m.id, title: m.title, body: m.body, link_url: m.link_url, link_label: m.link_label, audience: m.audience, starts_at: m.starts_at, ends_at: m.ends_at, is_active: m.is_active ? 0 : 1 }), "Saved.", reload); }); });
+        $$("[data-dm]", pane).forEach(function (b) { b.addEventListener("click", function () { if (confirm("Delete this message?")) act(b, api("DELETE", "/api/admin/board-message", { id: Number(b.dataset.dm) }), "Deleted.", reload); }); });
+      }).catch(function (e) { $("#bm-list").textContent = e.message; });
     }
-  };
+    reload();
+    $("#bd-qs").addEventListener("click", function (e) { act(e.currentTarget, api("PUT", "/api/admin/board-quotes", { text: $("#bd-q").value }), "Saved.", reload); });
+    $("#bd-ai").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/board-quote-ai", {}), "Done. Set the quote mode to 'AI' to use it.", reload); });
+    $("#bm-save").addEventListener("click", function (e) { var aud = $("#bm-a").value; if (aud === "brand:") aud = "brand:" + $("#bm-bl").value.trim().toLowerCase(); act(e.currentTarget, api("PUT", "/api/admin/board-message", { title: $("#bm-t").value, body: $("#bm-b").value, link_url: $("#bm-lu").value, link_label: $("#bm-ll").value, audience: aud, starts_at: $("#bm-s").value, ends_at: $("#bm-e").value }), "Published.", function () { $("#bm-t").value = ""; $("#bm-b").value = ""; reload(); }); });
+  }
 
-  if (!navigator.onLine) setTimeout(function () { net(false); }, 0);
-  boot();
+  /* ---- BiziPartner terms (the public page) ---- */
+  function terms(pane) {
+    pane.innerHTML = '<p class="sub">The words on <a href="/partner-terms" target="_blank">biziplex.com/partner-terms</a>. Change them any time. Write <b># Heading</b> for a heading, a blank line between paragraphs, and <b>- </b> for a bullet. Have a lawyer read what you publish.</p><div class="card"><textarea id="tx" style="min-height:420px;font-size:15px" placeholder="Loading…"></textarea><div class="hint" id="tv"></div><div class="row" style="margin-top:12px"><button class="btn" id="ts">Save</button><button class="btn gold" id="tb">Save and ask partners to accept again</button><button class="btn ghost" id="tr">Use the suggested text</button></div></div>';
+    var dflt = "";
+    api("GET", "/api/admin/terms").then(function (d) { dflt = d.defaultText; $("#tx").value = d.text || d.defaultText; $("#tv").textContent = "Current version: " + d.version + (d.text ? "" : " (showing the suggested text; nothing saved yet)"); }).catch(function (e) { toast(e.message, true); });
+    function save(bump, b) { if (bump && !confirm("Every partner will have to accept the new terms before they can cash out. Continue?")) return; act(b, api("PUT", "/api/admin/terms", { text: $("#tx").value, bump: bump }), bump ? "Saved. Partners will be asked to accept." : "Saved.", function (d) { if (d.version) $("#tv").textContent = "Current version: " + d.version; }); }
+    $("#ts").addEventListener("click", function (e) { save(false, e.currentTarget); });
+    $("#tb").addEventListener("click", function (e) { save(true, e.currentTarget); });
+    $("#tr").addEventListener("click", function () { if (confirm("Replace what is in the box with the suggested text? (Nothing is saved until you press Save.)")) $("#tx").value = dflt; });
+  }
+
+  /* ---- Activity (everything you did with money) ---- */
+  function activity(pane) {
+    pane.innerHTML = '<p class="sub">A record of every money action taken on this page.</p><div class="card"><b>Tidy old history</b><div class="hint">Removes finished, balance-neutral history older than the months you set in Settings, "Clean-up" (a copy is saved first). Nothing that changes anyone\'s balance is ever touched. It also runs by itself each night once you set the months.</div><div class="row" style="margin-top:10px"><button class="btn ghost" id="cl1">Preview what would go</button><button class="btn red" id="cl2">Clean up now</button></div><div class="hint" id="clr"></div></div><div class="card" id="au">Loading…</div>';
+    function clean(dry, btn) { act(btn, api("POST", "/api/admin/cleanup", { dry: dry }), dry ? "Preview ready." : "Done.", function (d) { $("#clr").textContent = (dry ? "Would remove: " : "Removed: ") + d.entries + " earnings rows, " + d.payouts + " old cash-outs, " + d.payments + " failed payments, " + d.audit + " log lines."; }); }
+    $("#cl1").addEventListener("click", function (e) { clean(true, e.currentTarget); }); $("#cl2").addEventListener("click", function (e) { if (confirm("Clean up old history now?")) clean(false, e.currentTarget); });
+    api("GET", "/api/admin/audit").then(function (d) { $("#au").innerHTML = d.entries.length ? d.entries.map(function (e) { return '<div class="item"><b>' + esc(e.action.replace(/_/g, " ")) + "</b> " + esc(e.target || "") + "<small>" + fdate(e.at) + " · " + esc(e.actor) + (e.detail ? " · " + esc(e.detail) : "") + "</small></div>"; }).join("") : "Nothing yet."; }).catch(function (e) { $("#au").textContent = e.message; });
+  }
+
+  if (secret) load(); else login();
 })();
 
