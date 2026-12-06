@@ -112,17 +112,20 @@
         (q.mode === "upgrade" ? '<div class="lpp-note">Your new plan starts today. The unused time on your old plan is taken off the price above.</div>' : q.mode === "same" ? '<div class="lpp-note">This adds another period to the plan you already have.</div>' : "") +
         (M.card ? '<button type="button" class="lp-btn lp-btn-primary" id="lpp-card" style="width:100%;margin-bottom:10px"><span>Pay with card (renews by itself)</span></button>' : "") +
         (M.transfer ? '<button type="button" class="lp-btn ' + (M.card ? "lp-btn-outline-subtle" : "lp-btn-primary") + '" id="lpp-tr" style="width:100%;margin-bottom:10px"><span>Pay by transfer or USSD (one time)</span></button>' : "") +
-        (M.manual ? '<button type="button" class="lp-btn lp-btn-outline-subtle" id="lpp-bk" style="width:100%"><span>Send to our bank account</span></button>' : "") +
+        (M.manual ? '<button type="button" class="lp-btn lp-btn-outline-subtle" id="lpp-bk" style="width:100%;margin-bottom:10px"><span>Send to our bank account</span></button>' : "") +
+        (M.wallet && S.data.wallet && S.data.wallet.spendable >= q.ngnCharge ? '<button type="button" class="lp-btn lp-btn-primary" id="lpp-wl" style="width:100%"><span>Pay from my earnings (' + money(S.data.wallet.spendable, "NGN") + ' available)</span></button>' : "") +
         '<p class="lpp-fine">' + (M.card ? "Card payments renew every " + every + " at the same price. Turn it off any time in Studio, then Plan. " : "") + (M.transfer || M.manual ? "Paying by transfer covers one period and does not renew: you choose again when it ends. " : "") + "Your card number and PIN never touch our servers." + '</p>';
       document.getElementById("lpp-back").addEventListener("click", renderChoose);
       function go(method, btn) {
         btn.disabled = true; var label = btn.firstChild.textContent; btn.firstChild.textContent = "Please wait…";
         api("POST", "/api/plans/checkout", { profile_id: S.p.id, plan_id: planId, billing: S.billing, method: method }).then(function (d) {
+          if (d.method === "wallet") { toast("Your plan is on!"); close(); if (typeof S.onChange === "function") S.onChange(); else setTimeout(function () { location.reload(); }, 600); return; }
           if (d.authorizationUrl) { window.location.href = d.authorizationUrl; return; }
           renderManual(d);
         }).catch(function (e) { toast(e.message, "error"); btn.disabled = false; btn.firstChild.textContent = label; });
       }
-      var bc = document.getElementById("lpp-card"), bt = document.getElementById("lpp-tr"), bb = document.getElementById("lpp-bk");
+      var bc = document.getElementById("lpp-card"), bt = document.getElementById("lpp-tr"), bb = document.getElementById("lpp-bk"), bw = document.getElementById("lpp-wl");
+      if (bw) bw.addEventListener("click", function (e) { go("wallet", e.currentTarget); });
       if (bc) bc.addEventListener("click", function (e) { go("card", e.currentTarget); });
       if (bt) bt.addEventListener("click", function (e) { go("transfer", e.currentTarget); });
       if (bb) bb.addEventListener("click", function (e) { go("manual", e.currentTarget); });
