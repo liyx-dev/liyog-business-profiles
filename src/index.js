@@ -44,6 +44,10 @@ import PLANS_UI_JS from "./assets/plans-ui.txt";
 import ADMIN_UI_JS from "./assets/admin-ui.txt";
 import { routePlansApi, runPlanNightly } from "./lib/subscriptions.js";
 import { routeAdminApi, adminShellHtml } from "./lib/admin-api.js";
+import { routePartnerApi, runPartnerNightly } from "./lib/partner.js";
+import { routePartnerAdminApi } from "./lib/partner-admin.js";
+import { routeBoardApi } from "./lib/board.js";
+import { renderPartnerTerms } from "./lib/partner-terms.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
 
@@ -928,6 +932,9 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
 
 { const plansResponse = await routePlansApi(request, env, ctx, url); if (plansResponse) return plansResponse; }
 { const adminResponse = await routeAdminApi(request, env, ctx, url); if (adminResponse) return adminResponse; }
+{ const partnerResponse = await routePartnerApi(request, env, ctx, url); if (partnerResponse) return partnerResponse; }
+{ const partnerAdminResponse = await routePartnerAdminApi(request, env, ctx, url); if (partnerAdminResponse) return partnerAdminResponse; }
+{ const boardResponse = await routeBoardApi(request, env, ctx, url); if (boardResponse) return boardResponse; }
 
     // -----------------------------------------------------------------
     // Product engagement — views, likes, star ratings (preset-text,
@@ -1529,6 +1536,7 @@ if (url.pathname.match(/^\/collection\/[^/]+\/[^/]+$/)) {
       if (url.pathname === "/join") return htmlResponse(profileShellHtml(url));
 if (url.pathname === "/studio" || url.pathname.startsWith("/studio/")) return htmlResponse(studioShellHtml(url));
 if (url.pathname === "/admin") return htmlResponse(adminShellHtml(url));
+if (url.pathname === "/partner-terms") return await renderPartnerTerms(url, env);
     }
 
     // -----------------------------------------------------------------
@@ -1592,6 +1600,7 @@ profile.is_verified = computeIsVerified(profile) ? 1 : 0;
     ctx.waitUntil(productsEngagement.runScheduledCatalogueInsights(env)); // LiyX AI — catalogue-wide, ~monthly or signal-threshold
 ctx.waitUntil(runShopMaintenance(env)); // exchange rates + YouTube health checks
 ctx.waitUntil(runPlanNightly(env)); // ends expired trials/plans, charges due renewals
+ctx.waitUntil(runPartnerNightly(env));
   }
 };
 
@@ -1686,5 +1695,4 @@ function extractR2KeyFromUrl(url) {
   const match = url.match(/\/api\/image\/(.+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
-
 
