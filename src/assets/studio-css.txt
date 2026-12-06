@@ -239,3 +239,45 @@
 #bz-studio .bz-st-alert p { margin: 4px 0 12px; font-size: 14.5px; line-height: 1.5; color: var(--ink-soft); }
 #bz-studio .bz-it-hidden { opacity: .8; border-style: dashed; }
 #bz-studio .bz-it-hidden .bz-it-img { filter: grayscale(.6); }
+
+/* ---------- Round 8: Earn (BiziPartner) ---------- */
+#bz-studio .bz-ea-hero h2 { margin: 10px 0 6px; font: 800 22px var(--font-display); }
+#bz-studio .bz-ea-money { margin: 12px 0 14px; }
+#bz-studio .bz-ea-money span { display: block; color: var(--ink-soft); font-size: 14px; }
+#bz-studio .bz-ea-money strong { display: block; font: 800 36px/1.1 var(--font-display); color: var(--bz-green-text, #007A3A); animation: bz-ea-pop .5s ease; }
+@keyframes bz-ea-pop { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+#bz-studio .bz-ea-big { margin: 14px 0 6px; padding: 14px; border-radius: 16px; background: rgba(0, 169, 79, .1); font-size: 16px; text-align: center; }
+#bz-studio .bz-ea-big strong { font: 800 26px var(--font-display); color: var(--bz-green-text, #007A3A); }
+#bz-studio .bz-ea-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 0; border-top: 1px solid var(--line); }
+#bz-studio .bz-ea-row:first-of-type { border-top: 0; }
+#bz-studio .bz-ea-row small { display: block; color: var(--ink-soft); font-size: 12.5px; }
+#bz-studio .bz-ea-row > div { min-width: 0; flex: 1; }
+#bz-studio .bz-st-pill.green { background: rgba(0, 169, 79, .16); color: var(--bz-green-text, #007A3A); }
+#bz-studio .bz-st-check { display: flex; gap: 10px; align-items: center; font-size: 15px; }
+#bz-studio .bz-st-check input { width: 20px; height: 20px; }
+#bz-studio .bz-st-input { width: 100%; min-height: 46px; padding: 0 12px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); font: 500 16px var(--font-body); }
+#bz-studio textarea.bz-st-input { padding: 10px 12px; }
+#bz-studio .bz-st-label { display: block; font-weight: 700; font-size: 14px; margin: 0 0 6px; }
+
+/* ---------- Round 9: Studio Board ---------- */
+#bz-studio .bz-bd-strip { margin: 0 0 14px; }
+#bz-studio .bz-bd-head { display: flex; align-items: center; justify-content: space-between; margin: 4px 2px 8px; }
+#bz-studio .bz-bd-head h3 { margin: 0; font: 800 17px var(--font-display); }
+#bz-studio .bz-bd-all { background: none; border: 0; color: var(--bz-green-text, #007A3A); font: 700 14px var(--font-body); cursor: pointer; padding: 6px; }
+#bz-studio .bz-bd-quote { margin: 0 2px 12px; padding: 12px 14px; border-left: 4px solid var(--bz-gold, #FFB900); border-radius: 0 14px 14px 0; background: rgba(255, 185, 0, .1); font-style: italic; line-height: 1.5; animation: bz-bd-in .5s ease; }
+#bz-studio .bz-bd-card { position: relative; display: flex; gap: 12px; margin: 0 0 10px; padding: 14px; border-radius: 20px; border: 1.5px solid var(--line); background: var(--surface); box-shadow: 0 1px 3px rgba(15, 20, 25, .06); animation: bz-bd-in .45s ease both; transition: transform .15s ease, box-shadow .15s ease; }
+#bz-studio .bz-bd-card:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(15, 20, 25, .1); }
+#bz-studio .bz-bd-warn { border-color: rgba(255, 138, 0, .5); background: rgba(255, 138, 0, .07); }
+#bz-studio .bz-bd-gold { border-color: rgba(255, 185, 0, .5); }
+#bz-studio .bz-bd-green { border-color: rgba(0, 169, 79, .45); background: rgba(0, 169, 79, .07); }
+#bz-studio .bz-bd-ic { flex: 0 0 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: rgba(255, 185, 0, .2); color: #8a5200; }
+#bz-studio .bz-bd-green .bz-bd-ic { background: rgba(0, 169, 79, .18); color: var(--bz-green-text, #007A3A); }
+#bz-studio .bz-bd-body { min-width: 0; flex: 1; }
+#bz-studio .bz-bd-body strong { display: block; font: 800 15.5px/1.3 var(--font-display); }
+#bz-studio .bz-bd-body p { margin: 4px 0 10px; font-size: 14px; line-height: 1.5; color: var(--ink-soft); }
+#bz-studio .bz-bd-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#bz-studio .bz-bd-later { background: none; border: 0; color: var(--ink-soft); font: 600 13px var(--font-body); cursor: pointer; padding: 8px 4px; }
+#bz-studio .bz-bd-hero h2 { margin: 10px 0 4px; font: 800 22px var(--font-display); }
+@keyframes bz-bd-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { #bz-studio .bz-bd-card, #bz-studio .bz-bd-quote { animation: none; } }
+
