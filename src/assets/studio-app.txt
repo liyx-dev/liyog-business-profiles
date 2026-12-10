@@ -92,7 +92,7 @@
       .then(function (r) {
         return r.text().then(function (t) {
           var d = {}; try { d = t ? JSON.parse(t) : {}; } catch (e) {}
-          if (!r.ok) { var er = new Error(d.error || ("Something went wrong (code " + r.status + "). Please try again.")); er.status = r.status; er.data = d; throw er; }
+          if (!r.ok) { var er = new Error(d.error || ("Something went wrong (code " + r.status + (r.status === 404 ? " at " + url : "") + "). Please try again.")); er.status = r.status; er.data = d; throw er; }
           return d;
         });
       })
@@ -665,9 +665,9 @@
       if (!partner) {
         var ratesLine = Object.keys(d.rates || {}).filter(function (k) { return k !== "free"; }).map(function (k) { return cap(k) + " " + d.rates[k] + "%"; }).join(" · ");
         html = '<section class="bz-st-card bz-ea-hero"><span class="bz-st-pill gold">BiziPartner</span><h2>Bring brands. Earn when they grow.</h2><p class="bz-st-note">Know a business owner? Share your link. When a brand you brought pays for a plan, you earn a share of what they pay, for as long as they stay on a plan. No joining fee. No targets.</p>' +
-          (ratesLine ? '<p class="bz-st-note"><strong>Your share depends on your own plan:</strong> ' + esc(ratesLine) + ". Free members earn at " + (d.rates.free != null ? d.rates.free : d.rates.basic) + "% too, saved until they choose a paid plan.</p>" : "") + "</section>" + calc +
+          (ratesLine ? '<p class="bz-st-note"><strong>Your share depends on the plan of the brand that invited them:</strong> ' + esc(ratesLine) + ". A brand on the Free plan earns " + (d.rates.free != null ? d.rates.free : d.rates.basic) + "% too, saved until that brand is on a paid plan.</p>" : "") + "</section>" + calc +
           '<section class="bz-st-card"><h3 class="bz-st-h3">Join BiziPartner</h3>' +
-          (!d.userCountry ? '<label class="bz-st-label" for="ea-country">Your country (this is used for your payouts and can\'t be changed later)</label><select id="ea-country" class="bz-st-input"><option value="">Choose your country</option></select>' : "") +
+          (d.userCountry ? '<p class="bz-st-note">Your country: <strong>' + esc(d.userCountryName || d.userCountry) + '</strong>. This is the country you chose when you signed up. It sets your prices and your payouts, so there is nothing to choose here.</p>' : '<label class="bz-st-label" for="ea-country">Your country</label><select id="ea-country" class="bz-st-input"><option value="">Choose your country</option></select><p class="bz-st-note">You did not choose a country when you signed up, so please choose it now. It is saved for your whole account (prices, payouts, your public page) and cannot be changed later.</p>') +
           '<ul class="bz-st-note" style="padding-left:18px;margin:10px 0"><li>Earnings come only from real brands paying for real plans.</li><li>Fake sign-ups, spam or paying for your own referrals will get you removed and your earnings taken back.</li><li>New earnings wait ' + R.holdDays + ' days before you can cash out.</li><li>One BiziPartner account per person.</li></ul>' +
           '<label class="bz-st-check"><input type="checkbox" id="ea-terms"> <span>I agree to the <a href="/partner-terms" target="_blank" rel="noopener">BiziPartner terms</a></span></label><div style="height:12px"></div><button type="button" class="bz-st-btn bz-st-btn-gold" id="ea-join"' + (d.enabled ? "" : " disabled") + '>' + (d.enabled ? "Join BiziPartner" : "Opening soon") + "</button></section>";
         view.innerHTML = html; wireCalc();
@@ -681,57 +681,147 @@
         return;
       }
       var co = d.cashOut || {}, po = partner.payout || {}, paused = partner.status !== "active";
+      var brandsList = partner.brands || [], cur = null; brandsList.forEach(function (x) { if (x.id === p.id) cur = x; });
+      if (cur) ratePct = cur.ratePct;
       var termsNotice = partner.needsTerms ? '<section class="bz-st-alert bz-st-alert-warn"><strong>We updated the BiziPartner terms</strong><p>Please read them and accept to keep cashing out. Your earnings keep growing meanwhile.</p><label class="bz-st-check"><input type="checkbox" id="ea-terms2"> <span>I agree to the <a href="/partner-terms" target="_blank" rel="noopener">updated terms</a></span></label><div style="height:10px"></div><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-act="accept-terms">Accept</button></section>' : "";
+      var TABS = [["overview", "Overview"], ["cashout", "Cash out"], ["brought", "Brands I brought"], ["history", "History"]];
+      var tab = S.earnTab || "overview";
       html = termsNotice + (paused ? '<section class="bz-st-alert bz-st-alert-warn"><strong>Your BiziPartner account is ' + esc(partner.status) + '</strong><p>New earnings are on hold. Please contact support if you think this is a mistake.</p></section>' : "") +
         '<section class="bz-st-card bz-ea-hero"><span class="bz-st-pill gold">BiziPartner</span><div class="bz-ea-money"><span>Ready to cash out</span><strong>' + ngn(W.spendable) + '</strong></div>' +
         '<div class="bz-st-stats bz-st-stats-2"><div class="bz-st-stat"><strong>' + ngn(W.pending) + '</strong><span>Waiting (' + R.holdDays + ' days)</span></div><div class="bz-st-stat"><strong>' + ngn(W.lifetime) + '</strong><span>Earned so far</span></div></div>' +
-        (W.locked > 0 ? '<p class="bz-st-note"><strong>' + ngn(W.locked) + '</strong> is saved for you. Choose a paid plan to unlock it (kept ' + R.lockedDays + ' days).</p>' : "") +
+        (W.locked > 0 ? '<p class="bz-st-note"><strong>' + ngn(W.locked) + '</strong> is saved for you. It unlocks when the brand that invited them is on a paid plan (kept ' + R.lockedDays + ' days).</p>' : "") +
         (W.review > 0 ? '<p class="bz-st-note">' + ngn(W.review) + " is being checked by our team.</p>" : "") +
         (W.requested > 0 ? '<p class="bz-st-note">' + ngn(W.requested) + " is on its way to you.</p>" : "") +
         '<button type="button" class="bz-st-btn bz-st-btn-gold" id="ea-cash"' + (co.ok ? "" : " disabled") + '>Cash out ' + (co.ok ? ngn(W.spendable) : "") + "</button>" +
         '<p class="bz-st-note" style="margin-top:8px">' + esc(co.ok ? "Minimum " + ngn(co.minKobo) + (R.feeMode === "percent" ? ", fee " + R.feePercent + "%" : R.feeMode === "flat" ? ", fee ₦" + R.feeFlatNgn : "") + ". " + (co.window ? co.window.label : "") : co.reason || "") + "</p>" +
         (co.needDetails ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ea-det-open">Add where to send my money</button>' : "") + "</section>" +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Share and earn</h3><p class="bz-st-note">Your share: <strong>' + ratePct + '%</strong> of what each brand you bring pays, while they stay on a plan' + (partner.plan === "free" ? ". Choose a paid plan to cash out." : ".") + '</p>' +
-        '<div class="bz-st-linkbox"><input type="text" readonly value="' + esc(link) + '" aria-label="Your referral link" id="rf-link"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-ref">' + ic("link", 16) + "<span>Copy link</span></button></div>" +
-        '<p class="bz-st-note" style="margin:14px 0 6px">Or give them your code to type when they sign up:</p><div class="bz-st-linkbox"><input type="text" readonly value="' + esc(code) + '" aria-label="Your referral code" id="rf-code"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-code">' + ic("link", 16) + "<span>Copy code</span></button></div>" +
-        '<div class="bz-st-row"><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="share-ref">' + ic("share", 18) + "<span>Share my link</span></button></div></section>" +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Where your money goes</h3>' + (po.method ? '<p class="bz-st-note"><strong>' + esc(po.bankName || "Payout") + "</strong>" + (po.accountName ? " · " + esc(po.accountName) : "") + (po.last4 ? " · ••••" + esc(po.last4) : "") + "</p>" + (po.cooldownUntil && new Date(po.cooldownUntil) > new Date() ? '<p class="bz-st-note">For your safety, cash-out reopens after ' + esc(fmtDate(po.cooldownUntil)) + " because you changed these details.</p>" : "") : '<p class="bz-st-note">Nothing added yet.</p>') +
-        '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ea-det-open2">' + (po.method ? "Change" : "Add") + '</button><div id="ea-det"></div></section>' + calc +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Brands you brought</h3><div id="ea-refs"><div class="bz-st-sk" style="height:60px"></div></div></section>' +
-        '<section class="bz-st-card"><h3 class="bz-st-h3">Your earnings history</h3><div id="ea-hist"><div class="bz-st-sk" style="height:60px"></div></div></section>' +
-        (d.payouts && d.payouts.length ? '<section class="bz-st-card"><h3 class="bz-st-h3">Your cash-outs</h3>' + d.payouts.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + ngn(x.net_ngn) + '</strong>' + (x.display_amount ? ' <small>≈ $' + (x.display_amount / 100).toFixed(2) + "</small>" : "") + '<small>' + esc(fmtDate(x.requested_at)) + (x.reference ? " · ref " + esc(x.reference) : "") + '</small></div><span class="bz-st-pill ' + (x.status === "paid" ? "green" : "") + '">' + esc(x.status === "requested" ? "Asked" : cap(x.status)) + "</span>" + (x.status === "requested" ? '<button type="button" class="bz-st-btn bz-st-btn-ghost bz-st-btn-sm" data-cancel="' + esc(x.id) + '">Cancel</button>' : "") + "</div>"; }).join("") + "</section>" : "");
-      view.innerHTML = html; wireCalc();
+        '<nav class="bz-ea-tabs" id="ea-tabs" aria-label="BiziPartner sections">' + TABS.map(function (x) { return '<button type="button" class="bz-ea-tab' + (x[0] === tab ? " is-on" : "") + '" data-tab="' + x[0] + '">' + x[1] + "</button>"; }).join("") + '</nav><div id="ea-panel"></div>';
+      view.innerHTML = html;
 
       var cash = $("#ea-cash", view);
       if (cash) cash.onclick = function () {
         if (!window.confirm("Cash out " + ngn(W.spendable) + "? " + (R.feeMode !== "none" ? "A fee applies. " : "") + "We will send it to the account you added.")) return;
         cash.disabled = true; api("POST", "/api/partner/cashout", {}).then(function (r) { toast("Request sent. Net " + ngn(r.net) + "."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); cash.disabled = false; });
       };
-      $$("[data-cancel]", view).forEach(function (b) { b.onclick = function () { b.disabled = true; api("POST", "/api/partner/cashout-cancel", { id: b.dataset.cancel }).then(function () { toast("Cancelled. The money is back in your earnings."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); }; });
-      function openDetails() {
-        var box = $("#ea-det", view); if (box.innerHTML) { box.innerHTML = ""; return; }
+      var panel = $("#ea-panel", view);
+      function skel() { return '<div class="bz-st-card"><div class="bz-st-sk" style="height:90px"></div></div>'; }
+      function more(box, next, fn) { var old = $(".bz-ea-more", box); if (old) old.remove(); if (next == null) return; var b = document.createElement("button"); b.type = "button"; b.className = "bz-st-btn bz-st-btn-ghost bz-ea-more"; b.textContent = "Show more"; b.onclick = function () { b.disabled = true; b.textContent = "Loading…"; fn(next); }; box.appendChild(b); }
+      function chips(list, on, attr) { return '<div class="bz-ea-chips">' + list.map(function (x) { return '<button type="button" class="bz-ea-chip' + (x[0] === on ? " is-on" : "") + '" ' + attr + '="' + x[0] + '">' + x[1] + "</button>"; }).join("") + "</div>"; }
+
+      /* ---- the searchable bank picker: a bottom sheet you can always close ---- */
+      function openBankSheet(banks, onPick, onNone) {
+        var ov = document.createElement("div"); ov.className = "bz-ea-sheet-ov";
+        ov.innerHTML = '<div class="bz-ea-sheet" role="dialog" aria-modal="true" aria-label="Choose your bank"><div class="bz-ea-sheet-head"><strong>Choose your bank</strong><button type="button" class="bz-ea-x" aria-label="Close">✕</button></div><input type="search" class="bz-st-input" id="bk-q" placeholder="Type to search, e.g. Opay, GTB, Kuda" autocomplete="off"><div class="bz-ea-bklist" id="bk-list"></div><div class="bz-ea-sheet-foot"><button type="button" class="bz-st-btn bz-st-btn-ghost" id="bk-none">My bank is not in this list</button></div></div>';
+        document.body.appendChild(ov); var prev = document.body.style.overflow; document.body.style.overflow = "hidden";
+        function close() { ov.remove(); document.body.style.overflow = prev; document.removeEventListener("keydown", onKey); }
+        function onKey(e) { if (e.key === "Escape") close(); }
+        document.addEventListener("keydown", onKey);
+        ov.onclick = function (e) { if (e.target === ov) close(); };
+        $(".bz-ea-x", ov).onclick = close;
+        var list = $("#bk-list", ov), q = $("#bk-q", ov);
+        function draw() {
+          var t = q.value.trim().toLowerCase(), hit = banks.filter(function (b) { return !t || b.name.toLowerCase().indexOf(t) > -1; });
+          list.innerHTML = hit.length ? hit.slice(0, 80).map(function (b) { return '<button type="button" class="bz-ea-bk" data-code="' + esc(b.code) + '">' + esc(b.name) + "</button>"; }).join("") + (hit.length > 80 ? '<p class="bz-st-note">Keep typing to narrow the list.</p>' : "") : '<p class="bz-st-note" style="padding:14px">No bank matches "' + esc(q.value) + '". Check the spelling, or tap "My bank is not in this list" below.</p>';
+        }
+        q.oninput = draw; draw();
+        list.onclick = function (e) { var bt = e.target.closest("[data-code]"); if (!bt) return; var code = bt.getAttribute("data-code"), found = banks.filter(function (x) { return x.code === code; })[0]; close(); if (found) onPick(found); };
+        $("#bk-none", ov).onclick = function () { close(); onNone(); };
+        setTimeout(function () { try { q.focus(); } catch (e) { /* fine */ } }, 60);
+      }
+
+      function detailsForm(box) {
+        var done = function () { toast("Saved."); mountPage("earn"); };
+        function manualForm() {
+          box.innerHTML = '<p class="bz-st-note" style="margin-top:12px">We will pay this one by hand, so it can take a little longer. Please check every digit.</p><label class="bz-st-label" for="ea-mb">Bank name</label><input id="ea-mb" class="bz-st-input" maxlength="60" placeholder="Type your bank name"><label class="bz-st-label" for="ea-ma" style="margin-top:10px">Account number</label><input id="ea-ma" class="bz-st-input" inputmode="numeric" maxlength="20"><label class="bz-st-label" for="ea-mn" style="margin-top:10px">Name on the account</label><input id="ea-mn" class="bz-st-input" maxlength="60"><button type="button" class="bz-st-btn bz-st-btn-primary" id="ea-msave" style="margin-top:12px">Save</button><button type="button" class="bz-st-btn bz-st-btn-ghost" id="ea-mback" style="margin-top:8px">Back to the bank list</button>';
+          $("#ea-mback", box).onclick = function () { detailsForm(box); };
+          $("#ea-msave", box).onclick = function () {
+            var bn = $("#ea-mb", box).value.trim(), an = $("#ea-ma", box).value.replace(/\s/g, ""), nm = $("#ea-mn", box).value.trim();
+            if (!bn || !/^\d{6,20}$/.test(an) || !nm) return toast("Please fill the bank name, account number and the name on the account.", "err");
+            var b = this; b.disabled = true;
+            api("POST", "/api/partner/payout-details", { manual: true, label: bn, details: "Bank: " + bn + " | Account: " + an + " | Name: " + nm }).then(done).catch(function (e) { toast(e.message, "err"); b.disabled = false; });
+          };
+        }
         if (partner.country === "NG" || !partner.country) {
-          box.innerHTML = '<label class="bz-st-label" for="ea-bank" style="margin-top:12px">Bank</label><select id="ea-bank" class="bz-st-input"><option value="">Loading banks…</option></select><label class="bz-st-label" for="ea-acct" style="margin-top:10px">Account number</label><input id="ea-acct" class="bz-st-input" inputmode="numeric" maxlength="10" placeholder="10 digits"><p class="bz-st-note" id="ea-name"></p><button type="button" class="bz-st-btn bz-st-btn-primary" id="ea-save" disabled>Save</button>';
-          var bs = $("#ea-bank", view), banks = [];
-          api("GET", "/api/partner/banks").then(function (r) { banks = r.banks || []; bs.innerHTML = '<option value="">Choose your bank</option>' + banks.map(function (b) { return '<option value="' + esc(b.code) + '">' + esc(b.name) + "</option>"; }).join(""); }).catch(function () { bs.innerHTML = '<option value="">Couldn\'t load banks</option>'; });
-          function check() { var n = $("#ea-acct", view).value.trim(), nm = $("#ea-name", view), sv = $("#ea-save", view); sv.disabled = true; nm.textContent = ""; if (!/^\d{10}$/.test(n) || !bs.value) return; nm.textContent = "Checking…"; api("POST", "/api/partner/resolve", { bank_code: bs.value, account_number: n }).then(function (r) { nm.innerHTML = "Account name: <strong>" + esc(r.accountName) + "</strong>. Is this you?"; sv.disabled = false; }).catch(function (e) { nm.textContent = e.message; }); }
-          $("#ea-acct", view).oninput = check; bs.onchange = check;
-          $("#ea-save", view).onclick = function () { var b = this; b.disabled = true; api("POST", "/api/partner/payout-details", { bank_code: bs.value, bank_name: bs.options[bs.selectedIndex].text, account_number: $("#ea-acct", view).value.trim() }).then(function () { toast("Saved."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); };
+          var bank = null, banks = null;
+          box.innerHTML = '<label class="bz-st-label" style="margin-top:12px">Bank</label><button type="button" class="bz-ea-bankbtn" id="ea-bankbtn"><span>Choose your bank</span><i aria-hidden="true">▾</i></button><label class="bz-st-label" for="ea-acct" style="margin-top:10px">Account number</label><input id="ea-acct" class="bz-st-input" inputmode="numeric" maxlength="10" placeholder="10 digits"><p class="bz-st-note" id="ea-name"></p><button type="button" class="bz-st-btn bz-st-btn-primary" id="ea-save" disabled>Save</button>';
+          function check() { var n = $("#ea-acct", box).value.trim(), nm = $("#ea-name", box), sv = $("#ea-save", box); sv.disabled = true; nm.textContent = ""; if (!/^\d{10}$/.test(n) || !bank) return; nm.textContent = "Checking…"; api("POST", "/api/partner/resolve", { bank_code: bank.code, account_number: n }).then(function (r) { nm.innerHTML = "Account name: <strong>" + esc(r.accountName) + "</strong>. Is this you?"; sv.disabled = false; }).catch(function (e) { nm.textContent = e.message; }); }
+          $("#ea-bankbtn", box).onclick = function () {
+            var go = function () { openBankSheet(banks, function (b) { bank = b; $("#ea-bankbtn span", box).textContent = b.name; check(); }, manualForm); };
+            if (banks) return go();
+            var btn = this; btn.classList.add("is-busy"); api("GET", "/api/partner/banks").then(function (r) { banks = r.banks || []; btn.classList.remove("is-busy"); if (!banks.length) { toast("We could not load the bank list. You can type your bank instead.", "err"); return manualForm(); } go(); }).catch(function () { btn.classList.remove("is-busy"); toast("We could not load the bank list. You can type your bank instead.", "err"); manualForm(); });
+          };
+          $("#ea-acct", box).oninput = check;
+          $("#ea-save", box).onclick = function () { var b = this; b.disabled = true; api("POST", "/api/partner/payout-details", { bank_code: bank.code, bank_name: bank.name, account_number: $("#ea-acct", box).value.trim() }).then(done).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); };
         } else {
           box.innerHTML = '<label class="bz-st-label" for="ea-lbl" style="margin-top:12px">How should we pay you?</label><input id="ea-lbl" class="bz-st-input" maxlength="60" placeholder="e.g. Bank transfer, mobile money, Wise"><label class="bz-st-label" for="ea-txt" style="margin-top:10px">Your details</label><textarea id="ea-txt" class="bz-st-input" rows="4" maxlength="300" placeholder="Name, account or phone number, bank or network"></textarea><button type="button" class="bz-st-btn bz-st-btn-primary" id="ea-save2" style="margin-top:10px">Save</button>';
-          $("#ea-save2", view).onclick = function () { var b = this; b.disabled = true; api("POST", "/api/partner/payout-details", { label: $("#ea-lbl", view).value, details: $("#ea-txt", view).value }).then(function () { toast("Saved."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); };
+          $("#ea-save2", box).onclick = function () { var b = this; b.disabled = true; api("POST", "/api/partner/payout-details", { label: $("#ea-lbl", box).value, details: $("#ea-txt", box).value }).then(done).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); };
         }
       }
-      var o1 = $("#ea-det-open", view), o2 = $("#ea-det-open2", view); if (o1) o1.onclick = openDetails; if (o2) o2.onclick = openDetails;
 
-      api("GET", "/api/partner/referrals").then(function (r) {
-        if (c.stale()) return; var el = $("#ea-refs", view); if (!el) return;
-        el.innerHTML = (r.referrals || []).length ? r.referrals.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + esc(x.name) + '</strong><small>Joined ' + esc(fmtDate(x.joined)) + "</small></div>" + '<span class="bz-st-pill ' + (x.onPlan ? "green" : "") + '">' + (x.onPlan ? "On a plan" : "Free") + "</span>" + (x.earned > 0 ? "<strong>" + ngn(x.earned) + "</strong>" : "") + "</div>"; }).join("") : '<p class="bz-st-note">Nobody yet. Share your link to get started.</p>';
-      }).catch(function () { var el = $("#ea-refs", view); if (el) el.innerHTML = '<p class="bz-st-note">Couldn\'t load this right now.</p>'; });
-      api("GET", "/api/partner/history").then(function (r) {
-        if (c.stale()) return; var el = $("#ea-hist", view); if (!el) return;
-        el.innerHTML = (r.entries || []).length ? r.entries.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + (x.amount_ngn < 0 ? "−" : "+") + ngn(Math.abs(x.amount_ngn)) + "</strong><small>" + esc(x.memo || cap(x.kind)) + " · " + esc(fmtDate(x.created_at)) + "</small></div><span class=\"bz-st-pill " + (x.status === "available" || x.status === "done" ? "green" : "") + '">' + esc(STATUS_WORDS[x.status] || x.status) + "</span></div>"; }).join("") : '<p class="bz-st-note">Your first earning will show here.</p>';
-      }).catch(function () { var el = $("#ea-hist", view); if (el) el.innerHTML = '<p class="bz-st-note">Couldn\'t load this right now.</p>'; });
+      var panels = {
+        overview: function () {
+          var rows = brandsList.length ? brandsList.map(function (x) {
+            var note = x.gift ? "Gift from BiziPlex: " + x.gift.label + ". A gift counts as Free here." : x.trial ? "Free trial running. A trial counts as Free here." : "";
+            return '<div class="bz-ea-brand"><div><strong>' + esc(x.name) + '</strong><small>Paid plan: ' + esc(x.planLabel) + "</small>" + (note ? "<small>" + esc(note) + "</small>" : "") + '</div><span class="bz-st-pill ' + (x.earning ? "green" : "") + '">' + x.ratePct + "% · " + (x.earning ? "earning" : "saved until it pays") + "</span></div>";
+          }).join("") : '<p class="bz-st-note">No brand yet.</p>';
+          return '<section class="bz-st-card"><h3 class="bz-st-h3">Share and earn</h3><p class="bz-st-note">Brand <strong>' + esc(p.business_name || p.slug) + "</strong> earns <strong>" + ratePct + '%</strong> of what each brand it brings pays, while they stay on a plan.</p>' +
+            '<div class="bz-st-linkbox"><input type="text" readonly value="' + esc(link) + '" aria-label="Your referral link" id="rf-link"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-ref">' + ic("link", 16) + "<span>Copy link</span></button></div>" +
+            '<p class="bz-st-note" style="margin:14px 0 6px">Or give them your code to type when they sign up:</p><div class="bz-st-linkbox"><input type="text" readonly value="' + esc(code) + '" aria-label="Your referral code" id="rf-code"><button type="button" class="bz-st-btn bz-st-btn-primary bz-st-btn-sm" data-act="copy-code">' + ic("link", 16) + "<span>Copy code</span></button></div>" +
+            '<div class="bz-st-row"><button type="button" class="bz-st-btn bz-st-btn-ghost" data-act="share-ref">' + ic("share", 18) + "<span>Share my link</span></button></div></section>" +
+            '<section class="bz-st-card"><h3 class="bz-st-h3">Your share, brand by brand</h3><p class="bz-st-note">' + (partner.basis === "account" ? "Your share follows the best paid plan on your whole account." : "Each brand earns at the share of its OWN paid plan. A brand on a free trial, or on a plan BiziPlex gave as a gift, earns like Free until it really pays.") + "</p>" + rows + "</section>" + calc;
+        },
+        cashout: function () {
+          return '<section class="bz-st-card"><h3 class="bz-st-h3">Where your money goes</h3>' + (po.method ? '<p class="bz-st-note"><strong>' + esc(po.bankName || "Payout") + "</strong>" + (po.accountName ? " · " + esc(po.accountName) : "") + (po.last4 ? " · ••••" + esc(po.last4) : "") + "</p>" + (po.cooldownUntil && new Date(po.cooldownUntil) > new Date() ? '<p class="bz-st-note">For your safety, cash-out reopens after ' + esc(fmtDate(po.cooldownUntil)) + " because you changed these details.</p>" : "") : '<p class="bz-st-note">Nothing added yet.</p>') +
+            '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ea-det-open2">' + (po.method ? "Change" : "Add") + '</button><div id="ea-det"></div></section>' +
+            '<section class="bz-st-card"><h3 class="bz-st-h3">Your cash-outs</h3>' + (d.payouts && d.payouts.length ? d.payouts.map(function (x) { return '<div class="bz-ea-row"><div><strong>' + ngn(x.net_ngn) + "</strong>" + (x.display_amount ? " <small>≈ $" + (x.display_amount / 100).toFixed(2) + "</small>" : "") + "<small>" + esc(fmtDate(x.requested_at)) + (x.reference ? " · ref " + esc(x.reference) : "") + '</small></div><span class="bz-st-pill ' + (x.status === "paid" ? "green" : "") + '">' + esc(x.status === "requested" ? "Asked" : cap(x.status)) + "</span>" + (x.status === "requested" ? '<button type="button" class="bz-st-btn bz-st-btn-ghost bz-st-btn-sm" data-cancel="' + esc(x.id) + '">Cancel</button>' : "") + "</div>"; }).join("") : '<p class="bz-st-note">No cash-outs yet.</p>') + "</section>";
+        },
+        brought: function () { return '<section class="bz-st-card"><h3 class="bz-st-h3">Brands I brought</h3><input type="search" class="bz-st-input" id="ea-rq" placeholder="Search by brand name" autocomplete="off">' + chips([["all", "All"], ["paid", "On a plan"], ["free", "Free"]], S.earnRf || "all", "data-rf") + '<div id="ea-refs">' + skel() + "</div></section>"; },
+        history: function () { return '<section class="bz-st-card"><h3 class="bz-st-h3">History</h3>' + chips([["all", "Everything"], ["earnings", "Earnings"], ["money", "Cash-outs and spending"]], S.earnHf || "all", "data-hf") + '<div id="ea-hist">' + skel() + "</div></section>"; }
+      };
+      var wires = {
+        overview: function () { wireCalc(); },
+        cashout: function () {
+          $$("[data-cancel]", panel).forEach(function (b) { b.onclick = function () { b.disabled = true; api("POST", "/api/partner/cashout-cancel", { id: b.dataset.cancel }).then(function () { toast("Cancelled. The money is back in your earnings."); mountPage("earn"); }).catch(function (e) { toast(e.message, "err"); b.disabled = false; }); }; });
+          var o2 = $("#ea-det-open2", panel); if (o2) o2.onclick = function () { var box = $("#ea-det", panel); if (box.innerHTML) { box.innerHTML = ""; return; } detailsForm(box); };
+          if (S.earnOpenDetails) { S.earnOpenDetails = false; if (o2) o2.click(); }
+        },
+        brought: function () {
+          var box = $("#ea-refs", panel), qEl = $("#ea-rq", panel), timer = null;
+          function load(off) {
+            var url = "/api/partner/referrals?offset=" + off + "&f=" + encodeURIComponent(S.earnRf || "all") + "&q=" + encodeURIComponent(qEl.value.trim());
+            api("GET", url).then(function (r) {
+              if (c.stale()) return; if (off === 0) box.innerHTML = "";
+              var rowsHtml = (r.referrals || []).map(function (x) { return '<div class="bz-ea-row"><div><strong>' + esc(x.name) + "</strong><small>Joined " + esc(fmtDate(x.joined)) + (x.via ? " · through " + esc(x.via) : "") + '</small></div><span class="bz-st-pill ' + (x.onPlan ? "green" : "") + '">' + (x.onPlan ? "On a plan" : "Free") + "</span>" + (x.earned > 0 ? "<strong>" + ngn(x.earned) + "</strong>" : "") + "</div>"; }).join("");
+              if (off === 0 && !rowsHtml) box.innerHTML = '<p class="bz-st-note">' + (qEl.value.trim() || S.earnRf !== "all" ? "No brands match this." : "Nobody yet. Share your link to get started.") + "</p>";
+              else box.insertAdjacentHTML("beforeend", rowsHtml);
+              more(box, r.next, load);
+            }).catch(function () { box.innerHTML = '<p class="bz-st-note">Could not load this right now.</p>'; });
+          }
+          qEl.oninput = function () { clearTimeout(timer); timer = setTimeout(function () { box.innerHTML = skel(); load(0); }, 300); };
+          $$("[data-rf]", panel).forEach(function (b) { b.onclick = function () { S.earnRf = b.dataset.rf; $$("[data-rf]", panel).forEach(function (x) { x.classList.toggle("is-on", x === b); }); box.innerHTML = skel(); load(0); }; });
+          load(0);
+        },
+        history: function () {
+          var box = $("#ea-hist", panel);
+          function load(off) {
+            api("GET", "/api/partner/history?offset=" + off + "&f=" + encodeURIComponent(S.earnHf || "all")).then(function (r) {
+              if (c.stale()) return; if (off === 0) box.innerHTML = "";
+              var rowsHtml = (r.entries || []).map(function (x) { return '<div class="bz-ea-row"><div><strong>' + (x.amount_ngn < 0 ? "−" : "+") + ngn(Math.abs(x.amount_ngn)) + "</strong><small>" + esc(x.memo || cap(x.kind)) + " · " + esc(fmtDate(x.created_at)) + '</small></div><span class="bz-st-pill ' + (x.status === "available" || x.status === "done" ? "green" : "") + '">' + esc(STATUS_WORDS[x.status] || x.status) + "</span></div>"; }).join("");
+              if (off === 0 && !rowsHtml) box.innerHTML = '<p class="bz-st-note">Nothing here yet. Your first earning will show here.</p>'; else box.insertAdjacentHTML("beforeend", rowsHtml);
+              more(box, r.next, load);
+            }).catch(function () { box.innerHTML = '<p class="bz-st-note">Could not load this right now.</p>'; });
+          }
+          $$("[data-hf]", panel).forEach(function (b) { b.onclick = function () { S.earnHf = b.dataset.hf; $$("[data-hf]", panel).forEach(function (x) { x.classList.toggle("is-on", x === b); }); box.innerHTML = skel(); load(0); }; });
+          load(0);
+        }
+      };
+      function showTab(t) {
+        S.earnTab = t; $$("#ea-tabs .bz-ea-tab", view).forEach(function (b) { b.classList.toggle("is-on", b.dataset.tab === t); });
+        panel.innerHTML = panels[t](); wires[t]();
+      }
+      $$("#ea-tabs .bz-ea-tab", view).forEach(function (b) { b.onclick = function () { showTab(b.dataset.tab); }; });
+      var o1 = $("#ea-det-open", view); if (o1) o1.onclick = function () { S.earnOpenDetails = true; showTab("cashout"); scrollTo(0, $("#ea-tabs", view).offsetTop - 70); };
+      showTab(tab);
     }).catch(function (e) { if (!c.stale()) view.innerHTML = '<div class="bz-st-card bz-st-center"><p>' + esc(e.message || "This didn't load.") + '</p><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="retry">Try again</button></div>'; });
   };
 
@@ -749,6 +839,7 @@
       else if (sub) line = (sub.auto_renew ? "Renews on " : "Ends on ") + fmtDate(sub.current_period_end);
       else line = ps.planId === "free" ? "You're on the free plan" : "Your plan is active";
     }
+    if (ps && ps.gift) line += (line ? " · " : "") + "Gift from BiziPlex: " + ps.gift.planLabel + (ps.gift.endsAt ? " until " + fmtDate(ps.gift.endsAt) : "") + ". A gift is not a purchase, so you can still pay for a plan any time.";
     var free = !ps || ps.planId === "free";
     var html = alertHtml() +
       '<section class="bz-st-card bz-pl-hero"><span class="bz-st-pill gold">Your plan</span><h2>' + esc(planName()) + "</h2>" + (line ? '<p class="bz-st-note">' + esc(line) + "</p>" : '<p class="bz-st-note">Upgrade any time. Your limits go up straight away.</p>') +
