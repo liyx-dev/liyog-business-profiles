@@ -20,7 +20,7 @@ import { maybeCreditReferral, getMyReferrals } from "./lib/referral.js";
 import {
   handleBoostStatus, handleActivateBoost, handleBoostConfig,
   handleGetBoostPricing, handleBoostCheckout, handleBoostPaystackCallback,
-  handleBoostPaystackWebhook, handleActivateBoostPurchase, handleActiveBoosts, handleBoostRecap
+  handleBoostPaystackWebhook, handleActivateBoostPurchase, handleActiveBoosts, handleBoostRecap, COUNTRY_NAMES
 } from "./lib/boost.js";
 import { handleSponsoredProfiles, handleSponsoredProducts, handleSponsoredCatalogues } from "./lib/discovery.js";
 import { handleAdTrack, handleBoostInsights, handleBoostInsightDetail } from "./lib/ad-analytics.js";
@@ -48,6 +48,8 @@ import { routePartnerApi, runPartnerNightly } from "./lib/partner.js";
 import { routePartnerAdminApi } from "./lib/partner-admin.js";
 import { routeBoardApi } from "./lib/board.js";
 import { renderPartnerTerms } from "./lib/partner-terms.js";
+import { routeBrandAdminApi } from "./lib/brand-admin.js";
+import { getProfileLimits, publicEntitlements } from "./lib/plans.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
 
@@ -628,6 +630,12 @@ if (url.pathname === "/admin-ui.js") return new Response(ADMIN_UI_JS, { headers:
         catch (e) { console.error("Saving the sign-up country failed (non-fatal):", e); }
       }
 
+try {
+        const { results: uc } = await env.DB.prepare("SELECT country_code FROM users WHERE id = ?").bind(userId).all();
+        const cc = uc[0] && uc[0].country_code;
+        if (cc && COUNTRY_NAMES[cc]) await env.DB.prepare("UPDATE profiles SET store_country = ? WHERE id = ? AND (store_country IS NULL OR store_country = '')").bind(COUNTRY_NAMES[cc], profileId).run();
+      } catch (e) { console.error("Setting the brand country failed (non-fatal):", e); }
+
       return jsonResponse({ success: true, profileId, slug, moderationStatus: "approved" });
     }
 
@@ -643,6 +651,7 @@ if (url.pathname === "/admin-ui.js") return new Response(ADMIN_UI_JS, { headers:
       const { results } = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(profileId).all();
       if (!results.length) return jsonResponse({ error: "Profile not found" }, 404);
       if (results[0].owner_id !== userId) return jsonResponse({ error: "Not your profile" }, 403);
+if (results[0].moderation_status === "suspended") return jsonResponse({ error: "This brand is suspended. Please contact BiziPlex support." }, 403);
 
       const body = await request.json();
 
@@ -716,6 +725,14 @@ if (url.pathname === "/admin-ui.js") return new Response(ADMIN_UI_JS, { headers:
         }
       }
 
+if (updates.store_country !== undefined) {
+        try {
+          const { results: uc } = await env.DB.prepare("SELECT country_code FROM users WHERE id = ?").bind(userId).all();
+          const cc = uc[0] && uc[0].country_code;
+          if (cc && COUNTRY_NAMES[cc]) updates.store_country = COUNTRY_NAMES[cc]; // the sign-up country always wins
+        } catch (e) { /* keep what was typed */ }
+      }
+
       // Handle validation failure
       if (Object.keys(validationErrors).length > 0) {
         failedAttempts += 1;
@@ -751,7 +768,7 @@ if (url.pathname === "/admin-ui.js") return new Response(ADMIN_UI_JS, { headers:
       }
 
       // Cleared validation, reset strikes
-      updates.moderation_status = "approved";
+      if (results[0].moderation_status !== "pending") updates.moderation_status = "approved"; // a brand waiting for manual review stays waiting
 
       if (slugUpdate) {
         updates.slug = slugUpdate;
@@ -935,7 +952,7 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
 { const partnerResponse = await routePartnerApi(request, env, ctx, url); if (partnerResponse) return partnerResponse; }
 { const partnerAdminResponse = await routePartnerAdminApi(request, env, ctx, url); if (partnerAdminResponse) return partnerAdminResponse; }
 { const boardResponse = await routeBoardApi(request, env, ctx, url); if (boardResponse) return boardResponse; }
-
+{ const brandAdminResponse = await routeBrandAdminApi(request, env, ctx, url); if (brandAdminResponse) return brandAdminResponse; }
     // -----------------------------------------------------------------
     // Product engagement — views, likes, star ratings (preset-text,
     // no free-text reviews), shares, reports, LiyX AI summaries.
@@ -1580,6 +1597,15 @@ if (url.pathname === "/partner-terms") return await renderPartnerTerms(url, env)
     }
 
 profile.is_verified = computeIsVerified(profile) ? 1 : 0;
+try {
+  const { limits: pl } = await getProfileLimits(env, profile);
+  if (!publicEntitlements(pl).videoAllowed && profile.youtube_url) {
+    const tok = getCookie(request, "liyog_session");
+    const uid = tok ? await verifySessionToken(env, tok) : null;
+    if (uid !== profile.owner_id) profile.youtube_url = null;   // visitors don't see it; the owner still can, so saving the form never erases it
+  }
+} catch (e) { /* never block the page */ }
+
     ctx.waitUntil(logProfileView(request, env, profile));
 
     const reviewStats = await reviews.getStats(env, profile.id);
@@ -1695,4 +1721,3 @@ function extractR2KeyFromUrl(url) {
   const match = url.match(/\/api\/image\/(.+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
-
