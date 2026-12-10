@@ -43,6 +43,7 @@ export const SETTING_DEFS = {
   partner_hold_days:    { def: "14", type: "int", min: 0, max: 90, group: "BiziPartner", label: "Days an earning waits before it can be cashed out (protects against refunds)" },
   partner_locked_days:  { def: "90", type: "int", min: 1, max: 365, group: "BiziPartner", label: "Days a free partner's earnings are kept waiting for an upgrade before they expire" },
   partner_backfill_days:{ def: "30", type: "int", min: 0, max: 365, group: "BiziPartner", label: "Friends who joined up to this many days BEFORE the partner activated still count" },
+  partner_plan_basis:   { def: "brand", type: "choice", options: ["brand", "account"], group: "BiziPartner", label: "Which plan sets a partner's share and unlocks their earnings: the plan of the BRAND that invited (brand), or the best paid plan on the whole Google account (account)" },
   commission_on_wallet: { def: "0", type: "bool", group: "BiziPartner", label: "Pay commission when the referred brand paid using earnings (normally off)" },
   partner_terms_version:{ def: "2026-12", type: "text", max: 20, group: "BiziPartner", label: "Terms version (change it to ask partners to accept again)" },
   payouts_enabled:      { def: "0", type: "bool", group: "Payouts", label: "Partners can request cash-outs (the master switch for money going out)" },
@@ -128,6 +129,25 @@ export async function getCatalog(env) {
 }
 const rankOfTier = (cat, tier) => (tier && cat.byTier[tier] ? Number(cat.byTier[tier].rank) : -1);
 export const tierOfPlan = (cat, planId) => (cat.byId[planId] && cat.byId[planId].legacy_tier_id) || null;
+
+
+/**
+ * The plan a brand really PAYS for: an old one-time purchase (kept for good) or a running subscription.
+ * A free trial and a plan YOU gave (gift) do NOT count here: they unlock features, but they are not money,
+ * so BiziPartner treats them like the Free plan and the free trial stays available.
+ */
+export function paidTierOf(row, profile, cat, S, now = Date.now()) {
+  const cands = [];
+  if (!row) { if (profile && profile.tier_id) cands.push(profile.tier_id); }
+  else {
+    const legacyEnd = S && S.legacy_ends_at ? Date.parse(S.legacy_ends_at) : NaN;
+    if (row.base_tier_id && !(Number.isFinite(legacyEnd) && now > legacyEnd)) cands.push(row.base_tier_id);
+    if (row.sub_tier_id && parseSql(row.sub_ends_at) > now && !row.paused_at) cands.push(row.sub_tier_id);
+  }
+  let best = null, r = -1;
+  for (const t of cands) { const k = rankOfTier(cat, t); if (k > r) { best = t; r = k; } }
+  return best;
+}
 
 async function getRow(env, profileId) {
   try {
@@ -249,7 +269,8 @@ export async function startTrial(env, profile, { now = Date.now() } = {}) {
   const st = await getPlanStatus(env, profile, { now });
   if (st.trial.used) return { ok: false, error: "You've already used your free trial on this brand." };
   if (st.trial.active) return { ok: false, error: "Your trial is already running." };
-  if (rankOfTier(cat, profile.tier_id) >= rankOfTier(cat, trialTier)) return { ok: false, error: "You're already on a plan as good as the trial." };
+  const rowNow = await getRow(env, profile.id);
+  if (rankOfTier(cat, paidTierOf(rowNow, profile, cat, S, now)) >= rankOfTier(cat, trialTier)) return { ok: false, error: "You're already on a plan as good as the trial." };
   if (st.trial.usedByPerson >= S.trial_per_user) return { ok: false, error: "You've already used your free trial. Pick a plan to keep going." };
 
   const ends = now + S.trial_days * DAY;
@@ -285,7 +306,7 @@ export async function getPlanStatus(env, profile, { now = Date.now() } = {}) {
     } catch (e) { /* table not created yet */ }
   }
   const used = !!(row && row.trial_count > 0);
-  const eligible = !!(S.trial_enabled && trialPlan && !used && !trialActive && usedByPerson < S.trial_per_user && rankOfTier(cat, profile.tier_id) < Number(trialPlan.rank));
+  const eligible = !!(S.trial_enabled && trialPlan && !used && !trialActive && usedByPerson < S.trial_per_user && rankOfTier(cat, paidTierOf(row, profile, cat, S, now)) < Number(trialPlan.rank));
   const daysLeft = trialActive ? Math.max(1, Math.ceil((trialEnds - now) / DAY)) : 0;
 
   let hidden = 0;
@@ -318,7 +339,10 @@ export async function getPlanStatus(env, profile, { now = Date.now() } = {}) {
       daysLeft, endsAt: trialActive ? row.trial_ends_at : null,
       viewsGained: trialActive && Number.isFinite(trialStartMs) ? Math.max(0, (profile.profile_views || 0) - (row.trial_views_start || 0)) : 0
     },
-    paused: !!(row && row.paused_at), subscription: sub, hidden, reminder, graceDays: S.sub_grace_days
+    paused: !!(row && row.paused_at),
+    gift: (row && row.grant_tier_id && !row.paused_at && (!row.grant_ends_at || parseSql(row.grant_ends_at) > now) && cat.byTier[row.grant_tier_id]) ? { planLabel: cat.byTier[row.grant_tier_id].label, endsAt: row.grant_ends_at || null } : null,
+    paidPlanId: (() => { const t = paidTierOf(row, profile, cat, S, now); return t && cat.byTier[t] ? cat.byTier[t].plan_id : "free"; })(),
+    subscription: sub, hidden, reminder, graceDays: S.sub_grace_days
   };
 }
 
