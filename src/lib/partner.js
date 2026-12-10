@@ -11,7 +11,7 @@
 import { verifySessionToken } from "./auth.js";
 import { COUNTRY_NAMES } from "./boost.js";
 import { sealToken, openToken } from "./crypto-box.js";
-import { DAY, getSettings, getCatalog, parseSql, sqlTime } from "./plan-engine.js";
+import { DAY, getSettings, getCatalog, parseSql, sqlTime, paidTierOf } from "./plan-engine.js";
 import { audit, balances, holdForPayout, settlePayoutEntry } from "./wallet.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "private, no-store" } });
@@ -87,11 +87,41 @@ export function payoutWindow(S, now = Date.now()) {
 export async function getPartner(env, userId) {
   try { const { results } = await env.DB.prepare("SELECT * FROM partners WHERE user_id = ?").bind(userId).all(); return results[0] || null; } catch (e) { return null; }
 }
-async function partnerPlanId(env, userId) {
-  const cat = await getCatalog(env); let best = "free", rank = -1;
-  const { results } = await env.DB.prepare("SELECT DISTINCT tier_id FROM profiles WHERE owner_id = ? AND tier_id IS NOT NULL").bind(userId).all();
-  for (const r of results) { const p = cat.byTier[r.tier_id]; if (p && Number(p.rank) > rank) { rank = Number(p.rank); best = p.plan_id; } }
-  return best;
+
+/** The PAID plan of each brand in the list (old one-time purchase or running subscription). Trials and plans you gifted do not count. */
+async function paidPlansOf(env, S, ids, now) {
+  const out = new Map(); if (!ids.length) return out;
+  const cat = await getCatalog(env);
+  const { results } = await env.DB.prepare(
+    `SELECT p.id, p.slug, p.business_name, p.tier_id, pp.profile_id AS has_row, pp.base_tier_id, pp.sub_tier_id, pp.sub_ends_at, pp.paused_at,
+            pp.grant_tier_id, pp.grant_ends_at, pp.trial_tier_id, pp.trial_ends_at
+     FROM profiles p LEFT JOIN profile_plan pp ON pp.profile_id = p.id WHERE p.id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+  for (const r of results) {
+    const row = r.has_row ? r : null, tier = paidTierOf(row, { tier_id: r.tier_id }, cat, S, now), plan = tier && cat.byTier[tier] ? cat.byTier[tier] : null;
+    const giftOn = r.grant_tier_id && !r.paused_at && (!r.grant_ends_at || parseSql(r.grant_ends_at) > now) && cat.byTier[r.grant_tier_id];
+    out.set(r.id, { id: r.id, slug: r.slug, name: r.business_name, planId: plan ? plan.plan_id : "free", label: plan ? plan.label : "Free", rank: plan ? Number(plan.rank) : 0,
+      gift: giftOn ? { label: cat.byTier[r.grant_tier_id].label, endsAt: r.grant_ends_at || null } : null, trial: !!(r.trial_tier_id && parseSql(r.trial_ends_at) > now && !r.paused_at) });
+  }
+  return out;
+}
+/** Which plan sets the share for ONE payment: the inviting brand's own paid plan (default), or the best paid plan on the account. */
+async function planForCommission(env, S, referrerProfileId, partnerUser, now) {
+  let ids = [referrerProfileId];
+  if (S.partner_plan_basis === "account") ids = (await env.DB.prepare("SELECT id FROM profiles WHERE owner_id = ?").bind(partnerUser).all()).results.map((r) => r.id);
+  const m = await paidPlansOf(env, S, ids, now); let best = { planId: "free", rank: -1 };
+  for (const v of m.values()) if (v.rank > best.rank) best = v;
+  return best.planId;
+}
+/** Every brand of a partner with its plan, share and state: the Earn page shows this so nobody has to guess. */
+async function partnerBrands(env, S, partner, now) {
+  const { results } = await env.DB.prepare("SELECT id FROM profiles WHERE owner_id = ? ORDER BY created_at ASC LIMIT 10").bind(partner.user_id).all();
+  const m = await paidPlansOf(env, S, results.map((r) => r.id), now), rates = parseRates(S.partner_rates), list = [...m.values()];
+  const bestRank = list.reduce((a, v) => Math.max(a, v.rank), 0), bestPlan = list.find((v) => v.rank === bestRank) || { planId: "free" };
+  return list.map((v) => {
+    const effPlan = S.partner_plan_basis === "account" ? bestPlan.planId : v.planId;
+    const bp = partner.rate_override_bp != null ? Number(partner.rate_override_bp) : (rates[effPlan] != null ? rates[effPlan] : (rates.free || 0));
+    return { id: v.id, slug: v.slug, name: v.name, paidPlan: v.planId, planLabel: v.label, ratePct: bp / 100, bp, earning: effPlan !== "free", gift: v.gift, trial: v.trial };
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -119,7 +149,7 @@ export async function creditCommission(env, paymentId, { now = Date.now() } = {}
   const act = parseSql(partner.activated_at), joined = parseSql(pay.referee_created);
   if (Number.isFinite(act) && Number.isFinite(joined) && joined < act - S.partner_backfill_days * DAY) return { skipped: "joined too long before activation" };
 
-  const planId = await partnerPlanId(env, partnerUser), rates = parseRates(S.partner_rates);
+  const planId = await planForCommission(env, S, pay.referred_by_profile_id, partnerUser, now), rates = parseRates(S.partner_rates);
   const bp = partner.rate_override_bp != null ? Number(partner.rate_override_bp) : (rates[planId] != null ? rates[planId] : (rates.free || 0));
   const base = Math.max(0, Number(pay.ngn_charge_amount) - Number(pay.fee_ngn || 0));
   const amount = Math.floor(base * bp / 10000);
@@ -143,7 +173,7 @@ export async function creditCommission(env, paymentId, { now = Date.now() } = {}
     await env.DB.prepare(
       `INSERT INTO wallet_entries (id, user_id, kind, bucket, amount_ngn, status, available_at, expires_at, ref_type, ref_id, profile_id, memo, meta, created_at)
        VALUES (?, ?, 'commission', 'earnings', ?, ?, ?, ?, 'sub_payment', ?, ?, ?, ?, ?)`
-    ).bind(crypto.randomUUID(), partnerUser, amount, status, availableAt, expiresAt, paymentId, pay.profile_id, `From ${pay.business_name}`.slice(0, 80), JSON.stringify({ bp, base, plan: planId, reason }), sqlTime(now)).run();
+    ).bind(crypto.randomUUID(), partnerUser, amount, status, availableAt, expiresAt, paymentId, pay.profile_id, `From ${pay.business_name}`.slice(0, 80), JSON.stringify({ bp, base, plan: planId, reason, ref: pay.referred_by_profile_id, basis: S.partner_plan_basis }), sqlTime(now)).run();
   } catch (e) {
     if (/UNIQUE/i.test(String(e && e.message))) return { skipped: "already credited" };
     throw e;
@@ -173,10 +203,15 @@ export async function clearReferralFlag(env, profileId, actor = "admin") {
 export async function releaseDue(env, { now = Date.now() } = {}) {
   const S = await getSettings(env), stamp = sqlTime(now), hold = S.partner_hold_days;
   const a = await env.DB.prepare("UPDATE wallet_entries SET status = 'available' WHERE status = 'pending' AND available_at IS NOT NULL AND available_at <= ?").bind(stamp).run();
+  const paidExists = (cond) => `EXISTS (SELECT 1 FROM profiles pr WHERE ${cond} AND (EXISTS (SELECT 1 FROM profile_plan pp WHERE pp.profile_id = pr.id AND (pp.base_tier_id IS NOT NULL OR (pp.sub_tier_id IS NOT NULL AND pp.sub_ends_at > ? AND pp.paused_at IS NULL))) OR (NOT EXISTS (SELECT 1 FROM profile_plan pp2 WHERE pp2.profile_id = pr.id) AND pr.tier_id IS NOT NULL)))`;
+  const byBrand = S.partner_plan_basis !== "account";
+  const cond = byBrand
+    ? `((json_extract(wallet_entries.meta, '$.ref') IS NOT NULL AND ${paidExists("pr.id = json_extract(wallet_entries.meta, '$.ref')")}) OR (json_extract(wallet_entries.meta, '$.ref') IS NULL AND ${paidExists("pr.owner_id = wallet_entries.user_id")}))`
+    : paidExists("pr.owner_id = wallet_entries.user_id");
   const u = await env.DB.prepare(
     `UPDATE wallet_entries SET status = CASE WHEN datetime(created_at, '+' || ? || ' days') <= ? THEN 'available' ELSE 'pending' END,
        available_at = datetime(created_at, '+' || ? || ' days'), expires_at = NULL
-     WHERE status = 'locked' AND kind = 'commission' AND user_id IN (SELECT owner_id FROM profiles WHERE tier_id IS NOT NULL)`).bind(hold, stamp, hold).run();
+     WHERE status = 'locked' AND kind = 'commission' AND ${cond}`).bind(hold, stamp, hold, ...(byBrand ? [stamp, stamp] : [stamp])).run();
   const e = await env.DB.prepare("UPDATE wallet_entries SET status = 'expired' WHERE status = 'locked' AND expires_at IS NOT NULL AND expires_at <= ?").bind(stamp).run();
   return { released: Number(a.meta.changes) || 0, unlocked: Number(u.meta.changes) || 0, expired: Number(e.meta.changes) || 0 };
 }
@@ -190,7 +225,6 @@ async function cashOutCheck(env, S, partner, bal, now) {
   if (!S.payouts_enabled) return { ok: false, reason: "Cash-outs are paused for a short while. Your earnings are safe.", ...base };
   if (partner.status !== "active") return { ok: false, reason: partner.status === "paused" ? "Your BiziPartner account is paused. Please contact support." : "Your BiziPartner account is on hold. Please contact support.", ...base };
   if (partner.terms_version !== S.partner_terms_version) return { ok: false, reason: "We updated the BiziPartner terms. Please read and accept them to cash out. Your earnings keep growing meanwhile.", needTerms: true, ...base };
-  if ((await partnerPlanId(env, partner.user_id)) === "free") return { ok: false, reason: "Choose a paid plan to cash out. Your earnings are waiting for you.", ...base };
   if (!partner.payout_method || !partner.account_enc) return { ok: false, reason: "Add where we should send your money first.", needDetails: true, ...base };
   const changed = parseSql(partner.payout_changed_at);
   if (S.payout_details_cooldown_hours > 0 && Number.isFinite(changed) && now - changed < S.payout_details_cooldown_hours * 3600e3) return { ok: false, reason: `You changed your payout details recently. For your safety, cash-out opens again ${new Date(changed + S.payout_details_cooldown_hours * 3600e3).toISOString().slice(0, 16).replace("T", " ")} UTC.`, ...base };
@@ -199,7 +233,7 @@ async function cashOutCheck(env, S, partner, bal, now) {
   const { results: open } = await env.DB.prepare("SELECT id FROM payouts WHERE user_id = ? AND status IN ('requested','approved','processing') LIMIT 1").bind(partner.user_id).all();
   if (open.length) return { ok: false, reason: "You already have a cash-out on its way.", ...base };
   if (!w.open) return { ok: false, reason: w.label + (w.nextOpen ? " Next: " + w.nextOpen.slice(0, 10) + "." : ""), ...base };
-  if (bal.spendable < min) return { ok: false, reason: "You can cash out once you have at least the minimum.", ...base };
+  if (bal.spendable < min) return { ok: false, reason: bal.locked > 0 && bal.spendable <= 0 ? `You have ${Math.round(bal.locked / 100).toLocaleString()} Naira saved for you. It unlocks when the brand that invited them is on a paid plan.` : "You can cash out once you have at least the minimum.", ...base };
   return { ok: true, ...base };
 }
 
@@ -358,7 +392,7 @@ async function nigerianBanks(env) {
 async function overviewFor(env, userId, now) {
   const S = await getSettings(env), partner = await getPartner(env, userId);
   const { results: u } = await env.DB.prepare("SELECT country_code FROM users WHERE id = ?").bind(userId).all().catch(() => ({ results: [] }));
-  const out = { enabled: !!S.partner_enabled, termsVersion: S.partner_terms_version, userCountry: (u[0] && u[0].country_code) || null, partner: null };
+  const out = { enabled: !!S.partner_enabled, termsVersion: S.partner_terms_version, userCountry: (u[0] && u[0].country_code) || null, userCountryName: (u[0] && COUNTRY_NAMES[u[0].country_code]) || null, partner: null };
   const cat = await getCatalog(env), rates = parseRates(S.partner_rates);
   out.rates = Object.fromEntries(Object.entries(rates).map(([k, v]) => [k, v / 100]));
   out.rules = { holdDays: S.partner_hold_days, lockedDays: S.partner_locked_days, feeMode: S.payout_fee_mode, feePercent: S.payout_fee_percent, feeFlatNgn: S.payout_fee_flat_ngn, minNgn: S.payout_min_ngn, minUsd: S.payout_min_usd };
@@ -367,10 +401,10 @@ async function overviewFor(env, userId, now) {
     out.prices = results.filter((r) => cat.byId[r.plan_id]).map((r) => ({ planId: r.plan_id, label: cat.byId[r.plan_id].label, monthlyNgn: Math.round(r.amount / 100) }));
   } catch (e) { out.prices = []; }
   if (!partner) return out;
-  const bal = await balances(env, userId), plan = await partnerPlanId(env, userId), chk = await cashOutCheck(env, S, partner, bal, now);
-  const bps = partner.rate_override_bp != null ? Number(partner.rate_override_bp) : (rates[plan] != null ? rates[plan] : (rates.free || 0));
+  const bal = await balances(env, userId), chk = await cashOutCheck(env, S, partner, bal, now), brands = await partnerBrands(env, S, partner, now);
+  const top = brands.slice().sort((x, y) => y.bp - x.bp)[0], bps = top ? top.bp : (rates.free || 0), plan = top ? top.paidPlan : "free";
   const changed = parseSql(partner.payout_changed_at);
-  out.partner = { status: partner.status, activatedAt: partner.activated_at, country: partner.country_code, plan, ratePct: bps / 100, needsTerms: partner.terms_version !== S.partner_terms_version,
+  out.partner = { status: partner.status, activatedAt: partner.activated_at, country: partner.country_code, countryName: COUNTRY_NAMES[partner.country_code] || null, plan, ratePct: bps / 100, brands, basis: S.partner_plan_basis, needsTerms: partner.terms_version !== S.partner_terms_version,
     payout: { method: partner.payout_method, bankName: partner.bank_name, accountName: partner.account_name, last4: partner.account_last4, changedAt: partner.payout_changed_at, cooldownUntil: S.payout_details_cooldown_hours > 0 && Number.isFinite(changed) ? new Date(changed + S.payout_details_cooldown_hours * 3600e3).toISOString() : null } };
   out.wallet = bal;
   out.cashOut = { ok: chk.ok, reason: chk.ok ? null : chk.reason, needDetails: !!chk.needDetails, minKobo: chk.minKobo, window: chk.window, payoutsEnabled: !!S.payouts_enabled };
@@ -418,17 +452,21 @@ export async function routePartnerApi(request, env, ctx, url) {
     if (!partner) return fail("Join BiziPartner first.", 403);
 
     if (method === "GET" && path === "/api/partner/referrals") {
-      const off = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+      const off = Math.max(0, Number(url.searchParams.get("offset")) || 0), q = clean(url.searchParams.get("q") || "", 40), f = url.searchParams.get("f") || "all", brand = clean(url.searchParams.get("brand") || "", 60);
+      let where = "p.referred_by_profile_id IN (SELECT id FROM profiles WHERE owner_id = ?) AND p.id NOT IN (SELECT profile_id FROM referral_flags WHERE status = 'fake')"; const binds = [userId, userId];
+      if (f === "paid") where += " AND p.tier_id IS NOT NULL"; else if (f === "free") where += " AND p.tier_id IS NULL";
+      if (q) { where += " AND (p.business_name LIKE ? OR p.slug LIKE ?)"; binds.push(`%${q}%`, `%${q}%`); }
+      if (brand) { where += " AND p.referred_by_profile_id IN (SELECT id FROM profiles WHERE owner_id = ? AND slug = ?)"; binds.push(userId, brand); }
       const { results } = await env.DB.prepare(
-        `SELECT p.id, p.slug, p.business_name, p.logo_url, p.created_at, p.tier_id,
+        `SELECT p.id, p.slug, p.business_name, p.logo_url, p.created_at, p.tier_id, (SELECT slug FROM profiles r WHERE r.id = p.referred_by_profile_id) AS via,
                 (SELECT COALESCE(SUM(amount_ngn), 0) FROM wallet_entries w WHERE w.user_id = ? AND w.kind = 'commission' AND w.profile_id = p.id AND w.status IN ('pending','locked','available','review')) AS earned
-         FROM profiles p WHERE p.referred_by_profile_id IN (SELECT id FROM profiles WHERE owner_id = ?) AND p.id NOT IN (SELECT profile_id FROM referral_flags WHERE status = 'fake')
-         ORDER BY p.created_at DESC LIMIT 20 OFFSET ?`).bind(userId, userId, off).all();
-      return json({ ok: true, referrals: results.map((r) => ({ id: r.id, slug: r.slug, name: r.business_name, logo: r.logo_url, joined: r.created_at, onPlan: !!r.tier_id, earned: r.earned })), next: results.length === 20 ? off + 20 : null });
+         FROM profiles p WHERE ${where} ORDER BY p.created_at DESC LIMIT 20 OFFSET ?`).bind(userId, ...binds, off).all();
+      return json({ ok: true, referrals: results.map((r) => ({ id: r.id, slug: r.slug, name: r.business_name, logo: r.logo_url, joined: r.created_at, onPlan: !!r.tier_id, earned: r.earned, via: r.via })), next: results.length === 20 ? off + 20 : null });
     }
     if (method === "GET" && path === "/api/partner/history") {
-      const off = Math.max(0, Number(url.searchParams.get("offset")) || 0);
-      const { results } = await env.DB.prepare("SELECT kind, amount_ngn, status, memo, available_at, created_at FROM wallet_entries WHERE user_id = ? AND status NOT IN ('void') ORDER BY created_at DESC, id DESC LIMIT 25 OFFSET ?").bind(userId, off).all();
+      const off = Math.max(0, Number(url.searchParams.get("offset")) || 0), f = url.searchParams.get("f") || "all";
+      const kindSql = f === "earnings" ? " AND kind = 'commission'" : f === "money" ? " AND kind IN ('payout','spend','adjustment')" : "";
+      const { results } = await env.DB.prepare(`SELECT kind, amount_ngn, status, memo, available_at, created_at FROM wallet_entries WHERE user_id = ? AND status NOT IN ('void')${kindSql} ORDER BY created_at DESC, id DESC LIMIT 25 OFFSET ?`).bind(userId, off).all();
       return json({ ok: true, entries: results, next: results.length === 25 ? off + 25 : null });
     }
 
@@ -442,7 +480,7 @@ export async function routePartnerApi(request, env, ctx, url) {
     if (method === "POST" && path === "/api/partner/payout-details") {
       const b = await readJson(request), country = partner.country_code || "NG";
       let upd;
-      if (country === "NG") {
+      if (country === "NG" && !b.manual) {
         const bank = clean(b.bank_name, 60), code = clean(b.bank_code, 10), num = String(b.account_number || "");
         if (!bank || !/^[0-9A-Za-z]{2,10}$/.test(code) || !/^\d{10}$/.test(num)) return fail("Choose your bank and type your 10-digit account number.");
         let name = clean(b.account_name, 80);
@@ -473,5 +511,4 @@ export async function routePartnerApi(request, env, ctx, url) {
   }
   return null;
 }
-
 
