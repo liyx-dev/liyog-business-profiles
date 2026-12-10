@@ -68,17 +68,29 @@ export async function getQuote(env, S, now = Date.now()) {
   return aiCache.v.day === today && aiCache.v.text ? { text: aiCache.v.text, source: "ai" } : pick();
 }
 
+// The same Workers AI model your image check already uses (moderation.js), so it is already switched on and licensed for your account.
+const AI_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+export let lastAiError = "";
 export async function generateAiQuote(env, now = Date.now()) {
-  aiBusy = true;
+  aiBusy = true; lastAiError = "";
   const today = dayKey(now); let text = "";
+  const prompt = "You write one short, warm, practical thought for small business owners in Africa who sell online. Maximum 18 words. No hashtags, no emojis, no quotation marks, no author name. Reply with ONLY the sentence. Make it different from common sayings. Seed: " + today;
   try {
-    if (env.AI && env.AI.run) {
-      const r = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", { messages: [
-        { role: "system", content: "You write one short, warm, practical thought for small business owners in Africa who sell online. Maximum 18 words. No hashtags, no emojis, no quotation marks, no author name. Return only the sentence." },
-        { role: "user", content: `Write today's thought. Seed: ${today}` }] });
-      text = clean(String((r && (r.response || r.result || "")) || "").replace(/^["'“”]+|["'“”]+$/g, ""), 160);
+    if (!env.AI || !env.AI.run) throw new Error("The AI binding (env.AI) is not connected to this Worker");
+    const run = () => env.AI.run(AI_MODEL, { prompt, max_tokens: 60 });
+    let r;
+    try { r = await run(); }
+    catch (e) {
+      // Meta's licence gate: the first use of the model asks for the word "agree" (moderation.js does the same dance)
+      if (/agree|licen[cs]e|5016/i.test(String(e && e.message))) { await env.AI.run(AI_MODEL, { prompt: "agree" }); r = await run(); } else throw e;
     }
-  } catch (e) { console.error("AI quote failed (the written quotes are used instead):", e); }
+    const raw = typeof r === "string" ? r : (r && (r.response || r.result || (r.choices && r.choices[0] && r.choices[0].text))) || "";
+    text = clean(String(raw).split("\n")[0].replace(/^["'“”\s]+|["'“”\s]+$/g, ""), 160);
+    if (!text) throw new Error("The AI answered with nothing");
+  } catch (e) {
+    lastAiError = String((e && e.message) || e).slice(0, 220);
+    console.error("AI quote failed (the written quotes are used instead):", lastAiError);
+  }
   // save even an empty answer, so a failing AI is tried once a day, not on every visit
   try { await setSetting(env, "board_ai_quote", JSON.stringify({ day: today, text })); } catch (e) { /* the quote is still used this time */ }
   aiCache = { at: Date.now(), v: { day: today, text } };
@@ -156,9 +168,8 @@ export async function routeBoardApi(request, env, ctx, url) {
     }
     if (m === "POST" && p === "/api/admin/board-quote-ai") {
       const text = await generateAiQuote(env); clearBoardCache();
-      return text ? json({ success: true, text }) : fail("The AI didn't answer this time. Your written quotes are used instead.", 502);
+      return text ? json({ success: true, text }) : fail("The AI didn't answer: " + (lastAiError || "no reason given") + ". Your written quotes are used instead.", 502);
     }
   } catch (err) { console.error("Board admin failed:", err); return fail("Something went wrong: " + String((err && err.message) || err).slice(0, 160), 500); }
   return null;
 }
-
