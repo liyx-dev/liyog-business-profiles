@@ -1,10 +1,13 @@
 // =====================================================================
-// BIZIPLEX — src/lib/plans.js
+// BIZIPLEX — src/lib/plans.js   (Round 10)
 // One place that answers "what is this brand allowed to do?".
-// Every number lives in D1 (plans + plan_limits), so the admin dashboard
-// can change limits later with NO deploy. -1 means unlimited.
-// If the tables are missing or empty, safe built-in defaults apply, so a
-// database hiccup can never brick uploads.
+// Every number lives in D1 (plans + plan_limits), so the admin page can change limits with NO deploy.
+// -1 means unlimited. If the tables are missing or empty, safe built-in defaults apply, so a database hiccup can never brick uploads.
+//
+// NEW in Round 10: a limit can be overridden for ONE brand (table profile_limit_overrides, set on Admin > Brands & plans).
+// The override wins over the plan. All overrides are read in ONE small query and remembered for a minute, so this costs
+// the database about one read a minute per server, not one per page.
+// Public pages should ALWAYS ask this file ("getProfileLimits") what to show, never decide from the browser.
 // =====================================================================
 
 export const DEFAULT_LIMITS = Object.freeze({
@@ -21,6 +24,9 @@ export const DEFAULT_LIMITS = Object.freeze({
 const TTL_MS = 60 * 1000;
 const limitCache = new Map();
 let tierMapCache = null;
+let overrideCache = { at: 0, map: null };
+
+export function clearPlanCaches() { limitCache.clear(); tierMapCache = null; overrideCache = { at: 0, map: null }; }
 
 async function tierMap(env) {
   if (tierMapCache && Date.now() - tierMapCache.at < TTL_MS) return tierMapCache.map;
@@ -52,7 +58,18 @@ export async function getPlanLimits(env, planId) {
   return limits;
 }
 
-/** Effective limits for one brand. Existing brands never lose capacity they already have. */
+async function allOverrides(env) {
+  if (overrideCache.map && Date.now() - overrideCache.at < TTL_MS) return overrideCache.map;
+  const map = new Map();
+  try {
+    const { results } = await env.DB.prepare("SELECT profile_id, limit_key, value FROM profile_limit_overrides LIMIT 5000").all();
+    for (const r of results) { if (!map.has(r.profile_id)) map.set(r.profile_id, {}); map.get(r.profile_id)[r.limit_key] = Number(r.value); }
+  } catch (e) { /* table not created yet: nobody has overrides */ }
+  overrideCache = { at: Date.now(), map };
+  return map;
+}
+
+/** Effective limits for one brand: its plan, then the "never lose capacity you already had" floor, then YOUR overrides. */
 export async function getProfileLimits(env, profile) {
   const planId = await getPlanId(env, profile);
   const limits = { ...(await getPlanLimits(env, planId)) };
@@ -60,10 +77,34 @@ export async function getProfileLimits(env, profile) {
     const legacy = Number(profile && profile.max_products) || 0;
     if (legacy > limits.max_products) limits.max_products = legacy;
   }
-  return { planId, limits };
+  let overridden = [];
+  if (profile && profile.id) {
+    const ov = (await allOverrides(env)).get(profile.id);
+    if (ov) { for (const k of Object.keys(ov)) limits[k] = ov[k]; overridden = Object.keys(ov); }
+  }
+  return { planId, limits, overridden };
 }
 
 /** true when another item still fits. limit < 0 = unlimited. */
 export function hasRoom(used, limit) {
   return limit < 0 || used < limit;
 }
+
+/**
+ * What a PUBLIC page may show for this brand, decided on the server (so nobody can switch it on by editing the browser code).
+ * Pass the limits from getProfileLimits.
+ */
+export function publicEntitlements(limits) {
+  const n = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  return {
+    videoAllowed: n(limits.video_allowed, 0) > 0,
+    maxImages: n(limits.max_images_per_product, 1),          // -1 = unlimited
+    maxCollections: n(limits.max_collections, 2),            // -1 = unlimited
+    maxItemsPerCollection: n(limits.max_items_per_collection, 25)
+  };
+}
+/** Keeps only the allowed number of photos (the first ones). */
+export function limitImages(images, maxImages) {
+  return maxImages < 0 || !Array.isArray(images) ? images : images.slice(0, Math.max(1, maxImages));
+}
+
