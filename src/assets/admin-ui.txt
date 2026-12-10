@@ -31,7 +31,7 @@
   function toast(m, err) { var t = document.createElement("div"); t.className = "toast" + (err ? " err" : ""); t.textContent = m; root.appendChild(t); setTimeout(function () { t.remove(); }, 3400); }
   function api(method, url, body) {
     return fetch(url, { method: method, headers: Object.assign({ "x-admin-secret": secret }, body ? { "content-type": "application/json" } : {}), body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || "Something went wrong (" + r.status + ")"); e.status = r.status; throw e; } return d; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || "Something went wrong (" + r.status + ") at " + url); e.status = r.status; throw e; } return d; }); });
   }
   function act(btn, p, okMsg, after) { btn.disabled = true; p.then(function (d) { toast(okMsg || "Done."); if (after) after(d); }).catch(function (e) { toast(e.message, true); }).then(function () { btn.disabled = false; }); }
 
@@ -50,12 +50,57 @@
   }
 
   function draw() {
-    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
+    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
     root.innerHTML = '<h1>Admin</h1><p class="sub">Plans, payments, countries and prices. Changes save as you go.</p><div class="tabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (t[0] === TAB ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="dot">' + t[2] + "</span>" : "") + "</button>"; }).join("") + '</div><div id="pane"></div>';
     $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; draw(); }); });
-    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
+    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
   }
   function planOptions(withNone, sel) { return (withNone ? '<option value="">none</option>' : "") + CFG.plans.map(function (p) { return '<option value="' + p.plan_id + '"' + (p.plan_id === sel ? " selected" : "") + ">" + esc(p.label) + (p.legacy_tier_id ? "" : " (no tier link)") + "</option>"; }).join(""); }
+
+
+  /* ---- Brand inspector: look inside one brand, override its limits, hide or delete its items ---- */
+  var INSP = { slug: "", d: null, state: "all", q: "", items: [], next: null };
+  function inspect(pane) {
+    pane.innerHTML = '<div class="card"><label for="ib-slug">Brand link (the part after /b/)</label><div style="display:flex;gap:8px"><input id="ib-slug" value="' + esc(INSP.slug) + '" placeholder="e.g. zionstore" style="flex:1"><button class="btn" id="ib-go">Open</button></div></div><div id="ib-out"></div>';
+    function open() { INSP.slug = $("#ib-slug").value.trim().toLowerCase(); if (!INSP.slug) return; $("#ib-out").innerHTML = '<p class="sub">Loading…</p>'; api("GET", "/api/admin/brand?slug=" + encodeURIComponent(INSP.slug)).then(function (d) { INSP.d = d; INSP.state = "all"; INSP.q = ""; INSP.items = []; paint(); loadItems(0); }).catch(function (e) { $("#ib-out").innerHTML = '<p class="card" style="color:#D93025;font-weight:700">' + esc(e.message) + "</p>"; }); }
+    $("#ib-go").addEventListener("click", open); $("#ib-slug").addEventListener("keydown", function (e) { if (e.key === "Enter") open(); });
+    if (INSP.d) { paint(); loadItems(0, true); }
+    function paint() {
+      var d = INSP.d, b = d.brand, st = d.plan.status || {}, c = d.counts, pill = function (t, bad) { return '<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-weight:800;font-size:12px;background:' + (bad ? "#FDE7E5;color:#B3261E" : "#E3F6EA;color:#0B6B33") + '">' + esc(t) + "</span>"; };
+      var gift = st.gift ? "Gift: " + st.gift.planLabel + (st.gift.endsAt ? " until " + st.gift.endsAt : " (no end date)") : "none";
+      var out = '<div class="card"><h2 style="margin:0 0 6px">' + esc(b.name) + " " + pill(b.status, b.status !== "approved") + '</h2><p class="sub">/b/' + esc(b.slug) + " · created " + esc(b.created) + " · " + b.views + " views</p>" +
+        "<p>Owner: <strong>" + esc(d.owner.email || "?") + "</strong> (" + esc(d.owner.display_name || "") + ") · account country: <strong>" + esc(d.owner.country_code || "not set") + "</strong> · brand country: " + esc(b.country || "not set") + "</p>" +
+        "<p>Invited by: " + (d.inviter ? "<strong>" + esc(d.inviter.business_name) + "</strong> (" + esc(d.inviter.slug) + ")" : "nobody") + " · brought " + d.invited + " brand(s)</p>" +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="ib-sus" style="background:#D93025">' + (b.status === "suspended" ? "Reinstate brand" : "Suspend brand") + '</button><a class="btn" style="background:#444;text-decoration:none" target="_blank" href="/b/' + esc(b.slug) + '">View public page</a></div></div>';
+      out += '<div class="card"><h3 style="margin:0 0 6px">Plan</h3><p>Plan now: <strong>' + esc(st.planLabel || d.plan.id) + "</strong> · paid plan (counts for BiziPartner): <strong>" + esc(st.paidPlanId || "free") + "</strong></p><p>" + esc(gift) + " · trial: " + (st.trial && st.trial.active ? st.trial.daysLeft + " day(s) left" : "none") + " · subscription: " + (st.subscription ? "ends " + esc(st.subscription.current_period_end) : "none") + "</p>" +
+        (d.payments.length ? '<div class="wrap"><table><tr><th>Payment</th><th>How</th><th>Status</th><th>Amount</th><th>Date</th></tr>' + d.payments.map(function (p) { return "<tr><td>" + esc(String(p.id).slice(0, 10)) + "</td><td>" + esc(p.method) + "</td><td>" + esc(p.status) + "</td><td>" + ngn(p.ngn_charge_amount) + "</td><td>" + esc(p.created_at) + "</td></tr>"; }).join("") + "</table></div>" : '<p class="sub">No payments yet.</p>') + "</div>";
+      out += '<div class="card"><h3 style="margin:0 0 6px">What it really has</h3><p>Products <strong>' + c.products + "</strong> · Services <strong>" + c.services + "</strong> · Drafts <strong>" + c.drafts + "</strong> · Collections <strong>" + c.collections + "</strong> · Videos <strong>" + c.videos + "</strong> · Photos <strong>" + c.images + "</strong></p><p>Hidden by its plan: <strong>" + c.plan_hidden + "</strong> · Hidden by you: <strong>" + c.admin_hidden + "</strong></p></div>";
+      out += '<div class="card"><h3 style="margin:0 0 6px">Limits for this brand</h3><p class="sub">Your override wins over the plan. Type -1 for unlimited, 0 for none. Clear it and the brand follows its plan again.</p><div class="wrap"><table><tr><th>Limit</th><th>Plan says</th><th>Used</th><th>Applies</th><th>Override</th><th></th></tr>' +
+        d.limits.map(function (l) { return "<tr><td>" + esc(l.key) + "</td><td>" + (l.plan == null ? "–" : l.plan) + "</td><td>" + (l.used == null ? "–" : l.used) + "</td><td><strong" + (l.overridden ? ' style="color:#B3261E"' : "") + ">" + l.effective + '</strong></td><td><input data-ov="' + esc(l.key) + '" type="number" style="width:90px" value="' + (l.overridden ? l.effective : "") + '" placeholder="none"></td><td><button class="btn" data-ovs="' + esc(l.key) + '">Save</button> ' + (l.overridden ? '<button class="btn" style="background:#666" data-ovc="' + esc(l.key) + '">Clear</button>' : "") + "</td></tr>"; }).join("") + "</table></div></div>";
+      out += '<div class="card"><h3 style="margin:0 0 8px">Its items</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><select id="ib-st"><option value="all">All</option><option value="live">Showing now</option><option value="plan_hidden">Hidden by plan</option><option value="admin_hidden">Hidden by me</option><option value="drafts">Drafts</option><option value="removed">Removed</option></select><input id="ib-q" placeholder="Search name" style="flex:1;min-width:120px"></div><div id="ib-items" style="margin-top:10px"></div></div>';
+      $("#ib-out").innerHTML = out;
+      $("#ib-sus").addEventListener("click", function () { var sus = b.status !== "suspended"; if (!window.confirm((sus ? "Suspend " : "Reinstate ") + b.name + "?")) return; var reason = sus ? (window.prompt("Reason (private note):") || "") : ""; act(this, api("POST", "/api/admin/brand-action", { slug: b.slug, action: sus ? "suspend" : "reinstate", reason: reason }), sus ? "Suspended. The public pages are hidden." : "Reinstated.", open); });
+      $$("[data-ovs]").forEach(function (x) { x.addEventListener("click", function () { var k = x.dataset.ovs, v = $('[data-ov="' + k + '"]').value; if (v === "") return toast("Type a number first.", true); act(x, api("POST", "/api/admin/limit-override", { slug: b.slug, limit_key: k, value: Number(v) }), "Saved. It applies straight away.", open); }); });
+      $$("[data-ovc]").forEach(function (x) { x.addEventListener("click", function () { act(x, api("POST", "/api/admin/limit-override", { slug: b.slug, limit_key: x.dataset.ovc, value: null }), "Cleared. The brand follows its plan again.", open); }); });
+      $("#ib-st").value = INSP.state; var t = null;
+      $("#ib-st").addEventListener("change", function () { INSP.state = this.value; loadItems(0); });
+      $("#ib-q").addEventListener("input", function () { INSP.q = this.value; clearTimeout(t); t = setTimeout(function () { loadItems(0); }, 300); });
+    }
+    function loadItems(off, quiet) {
+      var box = $("#ib-items"); if (!box) return; if (off === 0 && !quiet) box.innerHTML = '<p class="sub">Loading…</p>';
+      api("GET", "/api/admin/brand-products?slug=" + encodeURIComponent(INSP.slug) + "&state=" + INSP.state + "&q=" + encodeURIComponent(INSP.q) + "&offset=" + off).then(function (r) {
+        if (off === 0) INSP.items = []; INSP.items = INSP.items.concat(r.items); INSP.next = r.next;
+        box.innerHTML = INSP.items.length ? INSP.items.map(function (i) {
+          var tag = i.admin_hidden ? "hidden by me" : i.plan_hidden ? "hidden by plan" : i.is_draft ? "draft" : i.is_active ? "showing" : "removed";
+          return '<div style="display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #eee"><div style="flex:1;min-width:0"><strong>' + esc(i.name) + "</strong><br><small>" + esc(i.kind) + " · " + esc(tag) + (i.price_display ? " · " + esc(i.price_display) : "") + "</small></div>" +
+            (i.is_active ? '<button class="btn" style="background:#B07A00" data-ia="hide" data-id="' + esc(i.id) + '">Hide</button>' : i.admin_hidden ? '<button class="btn" data-ia="restore" data-id="' + esc(i.id) + '">Restore</button>' : "") +
+            ((i.is_active || i.admin_hidden || i.plan_hidden) ? ' <button class="btn" style="background:#D93025" data-ia="delete" data-id="' + esc(i.id) + '">Delete</button>' : "") + "</div>";
+        }).join("") + (INSP.next != null ? '<button class="btn" id="ib-more" style="margin-top:10px">Show more</button>' : "") : '<p class="sub">Nothing here.</p>';
+        $$("[data-ia]", box).forEach(function (x) { x.addEventListener("click", function () { var a = x.dataset.ia; if (a !== "restore" && !window.confirm((a === "delete" ? "Delete" : "Hide") + " this item?")) return; var reason = a === "restore" ? "" : (window.prompt("Reason (private note):") || ""); act(x, api("POST", "/api/admin/product-action", { id: x.dataset.id, action: a, reason: reason }), "Done.", function () { open(); }); }); });
+        var m = $("#ib-more"); if (m) m.addEventListener("click", function () { loadItems(INSP.next); });
+      }).catch(function (e) { box.innerHTML = '<p style="color:#D93025">' + esc(e.message) + "</p>"; });
+    }
+  }
 
   /* ---- Overview ---- */
   function overview(pane) {
