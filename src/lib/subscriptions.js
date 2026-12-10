@@ -168,7 +168,7 @@ async function makeQuote(env, request, profile, planId, billing, now) {
     const { results: own } = await env.DB.prepare("SELECT base_tier_id, grant_tier_id, grant_ends_at FROM profile_plan WHERE profile_id = ?").bind(profile.id).all();
     const o = own[0], ownTiers = [];
     if (o && o.base_tier_id) ownTiers.push(o.base_tier_id);
-    if (o && o.grant_tier_id && (!o.grant_ends_at || parseSql(o.grant_ends_at) > now)) ownTiers.push(o.grant_tier_id);
+    // a plan YOU gave is temporary and is not a purchase, so it never blocks buying a plan
     if (!o && profile.tier_id) ownTiers.push(profile.tier_id);
     const best = Math.max(-1, ...ownTiers.map((t) => (cat.byTier[t] ? Number(cat.byTier[t].rank) : -1)));
     if (best >= Number(meta.rank)) return { error: "Your brand already has this plan, or a better one, for good." };
@@ -532,3 +532,5 @@ export async function runPlanNightly(env) {
   try { out.renewals = await runRenewals(env); } catch (e) { console.error("Renewals failed:", e); }
   return out;
 }
+
+              
