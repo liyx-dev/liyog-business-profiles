@@ -13,8 +13,8 @@
 import * as productsEngagement from "./products-engagement.js";
 import { siteHeadHtml, siteCssLinkHtml, siteHeaderHtml, siteFooterHtml, siteBottomNavHtml } from "./layout.js";
 import { getProductImages, getCollectionForProduct, getCollectionItems } from "./shop-data.js"; // [R1]
-import { minorToMajorString } from "./money.js";                                                // [R1]
-import { getProfileLimits } from "./plans.js";                                                    // [R3]
+import { minorToMajorString } from "./money.js";                                                // [R1]   
+ import { getProfileLimits, publicEntitlements, limitImages } from "./plans.js";                                              // [R3]
 
 function escapeHtmlAttr(str) {
   return String(str || "")
@@ -500,10 +500,12 @@ async function handleProductsListingPage(request, env, ctx, url) {
     }
   } catch (e) { /* featured badges are cosmetic */ }
 
+  const planLimits = (await safe(getProfileLimits(env, { id: profile.id, tier_id: profile.tier_id, max_products: profile.max_products }), { limits: {} })).limits || {};
+  const ent = publicEntitlements(planLimits);
+  if (!ent.videoAllowed) products.forEach((p) => { p.video_id = null; });   // no video on this plan = no video shown, whatever is stored
   const productsAll = products.filter((p) => p.kind !== "service");
   const servicesAll = products.filter((p) => p.kind === "service");
-  const videosAll = collectVideos(products, profile);
-  const planLimits = (await safe(getProfileLimits(env, { tier_id: profile.tier_id, max_products: profile.max_products }), { limits: {} })).limits || {};
+  const videosAll = collectVideos(products, ent.videoAllowed ? profile : { ...profile, youtube_url: null });
   const stripCollections = Math.max(0, Number(planLimits.catalogue_collections_strip ?? 5));
   const stripVideos = Math.max(0, Number(planLimits.catalogue_videos_strip ?? 5));
   const stripServices = Math.max(0, Number(planLimits.catalogue_services_strip ?? 6));
@@ -515,6 +517,7 @@ async function handleProductsListingPage(request, env, ctx, url) {
      FROM collections c WHERE c.profile_id = ? AND c.status = 'live' AND c.item_count > 0 ORDER BY c.position ASC, c.created_at ASC LIMIT 60`
   ).bind(profile.id).all().then((r) => r.results), []);
 
+if (ent.maxCollections >= 0) collections.splice(ent.maxCollections);   // only the collections the plan allows
   const matchQ = (text) => !queryParam || String(text || "").toLowerCase().includes(queryParam);
   const sorters = {
     newest: (a, b) => new Date(b.created_at) - new Date(a.created_at),
@@ -812,11 +815,14 @@ async function handleProductDetailPage(request, env, ctx, url) {
 
   // [R1] photos + collection (each optional; the page still renders without them)
   const images = await safe(getProductImages(env, product.id), []);
-  const gallery = images.length ? images : (product.image_url ? [{ url: product.image_url, width: product.img_w, height: product.img_h }] : []);
+
+const entP = publicEntitlements((await safe(getProfileLimits(env, profile), { limits: {} })).limits || {});
+  
+const gallery = images.length ? limitImages(images, entP.maxImages) : (product.image_url ? [{ url: product.image_url, width: product.img_w, height: product.img_h }] : []);
   const collection = await safe(getCollectionForProduct(env, product.id, profile.id, (url.searchParams.get("c") || "").slice(0, 60)), null);
   const collectionItems = collection ? await safe(getCollectionItems(env, collection.id, { limit: 10, excludeProductId: product.id }), { rows: [] }) : { rows: [] };
   const isService = product.kind === "service";
-  const videoId = hasVideo(product) ? product.video_id : null;
+  const videoId = hasVideo(product) && entP.videoAllowed ? product.video_id : null;
 
   const canonicalUrl = `${url.origin}/product/${encodeURIComponent(product.slug || product.id)}/${brandSlug}`;
   const title = `${product.name} — ${profile.business_name} | ${siteNameFor(url)}`;
@@ -1144,6 +1150,12 @@ async function handleCollectionPage(request, env, ctx, url) {
   } catch (e) { col = null; }
   if (!col) return new Response("Not found", { status: 404 });
 
+const entC = publicEntitlements((await safe(getProfileLimits(env, profile), { limits: {} })).limits || {});
+  if (entC.maxCollections >= 0) {
+    const okIds = await safe(env.DB.prepare("SELECT id FROM collections WHERE profile_id = ? AND status = 'live' AND item_count > 0 ORDER BY position ASC, created_at ASC LIMIT ?").bind(profile.id, Math.max(0, entC.maxCollections)).all().then((r) => r.results.map((x) => x.id)), null);
+    if (okIds && !okIds.includes(col.id)) return new Response("Not found", { status: 404 });
+  }
+
   const first = await safe(getCollectionItems(env, col.id, { limit: 24, offset: 0 }), { rows: [], hasMore: false });
   const rows = first.rows || [];
   const lead = rows[0] || {};
@@ -1202,6 +1214,8 @@ async function handleVideoPage(request, env, ctx, url) {
   const brandSlug = decodeURIComponent(parts[2] || ""), ref = decodeURIComponent(parts[3] || "");
   const profile = await getApprovedProfileBySlug(env, brandSlug);
   if (!profile) return new Response("Not found", { status: 404 });
+
+if (!publicEntitlements((await safe(getProfileLimits(env, profile), { limits: {} })).limits || {}).videoAllowed) return new Response("Not found", { status: 404 });
 
   let products = [];
   try {
