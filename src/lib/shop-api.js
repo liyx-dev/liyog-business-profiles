@@ -11,7 +11,7 @@
 // =====================================================================
 import { verifySessionToken } from "./auth.js";
 import { checkText } from "./moderation.js";
-import { getProfileLimits, hasRoom } from "./plans.js";
+import { getProfileLimits, hasRoom, publicEntitlements } from "./plans.js";
 import { extractYouTubeId, checkYouTube, runVideoChecks } from "./media.js";
 import { getRates, refreshFxRates, viewerCurrencyFromCountry, parseLegacyPriceDisplay, normalizeCurrency, currencyFromCountryName } from "./money.js";
 import { isAdminRequest } from "./security.js";
@@ -201,7 +201,7 @@ export async function routeShopApi(request, env, ctx, url) {
     if (!profile) return fail("Not found", 404);
     return cachedPublic(request, ctx, 30, async () => {
       const { limits } = await getProfileLimits(env, profile);
-      const nCol = Math.max(0, Number(limits.catalogue_collections_strip ?? 5));
+      const ent = publicEntitlements(limits);\n      const nCol = Math.max(0, Math.min(Number(limits.catalogue_collections_strip ?? 5), ent.maxCollections < 0 ? 1e9 : ent.maxCollections));
       const nVid = Math.max(0, Number(limits.catalogue_videos_strip ?? 5));
       const nSvc = Math.max(0, Number(limits.catalogue_services_strip ?? 6));
       const first = (t, max) => { const x = String(t || "").replace(/\s+/g, " ").trim(); if (!x) return ""; const mm = x.match(/^(.{20,}?[.!?])(\s|$)/); const o = mm ? mm[1] : x; return o.length > max ? o.slice(0, max - 1).trim() + "…" : o; };
@@ -216,16 +216,17 @@ export async function routeShopApi(request, env, ctx, url) {
              (SELECT p.img_w FROM collection_items ci JOIN products p ON p.id = ci.product_id WHERE ci.collection_id = c.id AND p.is_active = 1 AND p.is_draft = 0 ORDER BY ci.position ASC LIMIT 1) AS cw,
              (SELECT p.img_h FROM collection_items ci JOIN products p ON p.id = ci.product_id WHERE ci.collection_id = c.id AND p.is_active = 1 AND p.is_draft = 0 ORDER BY ci.position ASC LIMIT 1) AS ch
            FROM collections c WHERE c.profile_id = ? AND c.status = 'live' AND c.item_count > 0 ORDER BY c.position ASC, c.created_at ASC LIMIT 60`).bind(profile.id).all();
-        out.counts.collections = results.length;
+        out.counts.collections = ent.maxCollections < 0 ? results.length : Math.min(results.length, ent.maxCollections);
         out.collections = results.slice(0, nCol).map((c) => ({ id: c.id, slug: c.slug, title: c.title, item_count: c.item_count, cover_url: c.cover_url || null, cover_color: /^#[0-9a-f]{6}$/i.test(c.cover_color || "") ? c.cover_color : null, cw: c.cw || null, ch: c.ch || null, blurb: first(c.description, 90) }));
       } catch (e) { /* collections table may be missing */ }
       try {
-        const bv = extractYouTubeId(profile.youtube_url);
+        
+const bv = ent.videoAllowed ? extractYouTubeId(profile.youtube_url) : null;
         const vids = [];
         if (bv) vids.push({ ref: "brand", vid: bv, title: `${profile.business_name} — brand video`, tag: "Brand video", price_display: null });
         const { results } = await env.DB.prepare("SELECT id, name, slug, price_display, kind, video_id FROM products WHERE profile_id = ? AND is_active = 1 AND is_draft = 0 AND video_id IS NOT NULL AND video_status != 'broken' ORDER BY created_at DESC LIMIT 40").bind(profile.id).all();
-        for (const r of results) vids.push({ ref: r.slug || r.id, vid: r.video_id, title: r.name, tag: r.kind === "service" ? "Service" : "Product", price_display: r.price_display || null });
-        out.counts.videos = results.length + (bv ? 1 : 0);
+        for (const r of (ent.videoAllowed ? results : [])) vids.push({ ref: r.slug || r.id, vid: r.video_id, title: r.name, tag: r.kind === "service" ? "Service" : "Product", price_display: r.price_display || null });
+        out.counts.videos = (ent.videoAllowed ? results.length : 0) + (bv ? 1 : 0);
         out.videos = vids.slice(0, nVid);
       } catch (e) { /* videos are optional */ }
       try {
@@ -234,7 +235,7 @@ export async function routeShopApi(request, env, ctx, url) {
                   COALESCE(s.average_rating, 0) AS average_rating, COALESCE(s.rating_count, 0) AS rating_count, COALESCE(s.like_count, 0) AS like_count
            FROM products p LEFT JOIN product_stats s ON s.product_id = p.id
            WHERE p.profile_id = ? AND p.is_active = 1 AND p.is_draft = 0 AND p.kind = 'service' ORDER BY p.created_at DESC LIMIT ?`).bind(profile.id, nSvc).all();
-        out.services = results.map((r) => ({ ...r, has_video: !!(r.video_id && r.video_status !== "broken"), video_id: undefined, video_status: undefined }));
+        out.services = results.map((r) => ({ ...r, has_video: ent.videoAllowed && !!(r.video_id && r.video_status !== "broken"), video_id: undefined, video_status: undefined }));
       } catch (e) { /* services are optional */ }
       return out;
     });
@@ -248,7 +249,8 @@ export async function routeShopApi(request, env, ctx, url) {
     const page = Math.min(Math.max(parseInt(url.searchParams.get("page") || "1", 10) || 1, 1), 60);
     const per = 8;
     return cachedPublic(request, ctx, 30, async () => {
-      const r = await data.queryCatalogue(env, profile.id, { q, sort: q ? "" : "views", offset: (page - 1) * per, limit: per, withTotal: true });
+      const vOk = publicEntitlements((await getProfileLimits(env, profile)).limits).videoAllowed;
+const r = await data.queryCatalogue(env, profile.id, { q, sort: q ? "" : "views", offset: (page - 1) * per, limit: per, withTotal: true });
       let collections = [];
       if (page === 1) {
         const binds = [profile.id];
@@ -258,12 +260,12 @@ export async function routeShopApi(request, env, ctx, url) {
         collections = results;
       }
       return { products: r.rows.map(row), collections, total: r.total, page, pages: Math.max(1, Math.ceil(r.total / per)),
-        brandVideo: page === 1 && !q ? extractYouTubeId(profile.youtube_url) : null };
+        brandVideo: page === 1 && !q && vOk ? extractYouTubeId(profile.youtube_url) : null };
     });
   }
 
   if (method === "GET" && (m = path.match(R.colItems))) {
-    const { results } = await env.DB.prepare(`SELECT id, profile_id FROM collections WHERE id = ? AND status = 'live'`).bind(m[1]).all();
+    const { results } = await env.DB.prepare(`SELECT c.id, c.profile_id FROM collections c JOIN profiles p ON p.id = c.profile_id WHERE c.id = ? AND c.status = 'live' AND p.is_active = 1 AND p.moderation_status = 'approved'`).bind(m[1]).all();
     if (!results.length) return fail("Not found", 404);
     const offset = Math.max(parseInt(url.searchParams.get("offset") || "0", 10) || 0, 0);
     return cachedPublic(request, ctx, 30, async () => {
@@ -407,7 +409,7 @@ export async function routeShopApi(request, env, ctx, url) {
     const body = await readJson(request);
     const add = asIds(body.add, 200), remove = asIds(body.remove, 200);
     if (add.length) {
-      const { limits } = await getProfileLimits(env, { tier_id: col.p_tier, max_products: col.p_max });
+      const { limits } = await getProfileLimits(env, { id: col.profile_id, tier_id: col.p_tier, max_products: col.p_max });
       const ph = add.map(() => "?").join(",");
       const { results: valid } = await env.DB.prepare(`SELECT id FROM products WHERE id IN (${ph}) AND profile_id = ? AND is_active = 1 AND is_draft = 0`).bind(...add, col.profile_id).all();
       const { results: have } = await env.DB.prepare("SELECT product_id FROM collection_items WHERE collection_id = ?").bind(col.id).all();
@@ -452,7 +454,7 @@ export async function routeShopApi(request, env, ctx, url) {
     try { const io = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'image_origin'").all(); if (io.results.length) data.allowImageHost(new URL(io.results[0].value).hostname); } catch (e) {}
     const img = data.parseOwnProductImage(body.url, userId, new URL(request.url).hostname);
     if (!img) return fail("That image can't be used. Please upload it again.");
-    const { limits } = await getProfileLimits(env, { tier_id: prod.p_tier, max_products: prod.p_max });
+    const { limits } = await getProfileLimits(env, { id: prod.profile_id, tier_id: prod.p_tier, max_products: prod.p_max });
     const { results: cnt } = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS mx FROM product_images WHERE product_id = ?").bind(prod.id).all();
     if (!hasRoom(cnt[0].n, limits.max_images_per_product)) return fail(`Your plan allows ${limits.max_images_per_product} photo${limits.max_images_per_product === 1 ? "" : "s"} per item. Upgrade to add more.`, 403);
     const id = crypto.randomUUID();
@@ -495,7 +497,7 @@ export async function routeShopApi(request, env, ctx, url) {
       await env.DB.prepare("UPDATE products SET video_id = NULL, video_status = 'none', video_checked_at = NULL WHERE id = ?").bind(prod.id).run();
       return json({ success: true, video: null });
     }
-    const { limits } = await getProfileLimits(env, { tier_id: prod.p_tier, max_products: prod.p_max });
+    const { limits } = await getProfileLimits(env, { id: prod.profile_id, tier_id: prod.p_tier, max_products: prod.p_max });
     if (!limits.video_allowed) return fail("Video is available on paid plans. Upgrade to add one.", 403);
     const vid = extractYouTubeId(raw);
     if (!vid) return fail("Please paste a YouTube link (for example https://youtu.be/...).");
