@@ -48,8 +48,9 @@ import { routePartnerApi, runPartnerNightly } from "./lib/partner.js";
 import { routePartnerAdminApi } from "./lib/partner-admin.js";
 import { routeBoardApi } from "./lib/board.js";
 import { renderPartnerTerms } from "./lib/partner-terms.js";
-import { routeBrandAdminApi } from "./lib/brand-admin.js";
+import { routeBrandAdminApi, runRound11Nightly } from "./lib/brand-admin.js";
 import { getProfileLimits, publicEntitlements } from "./lib/plans.js";
+import { getBadgeDefs, badgesFromProfile, badgeChipsHtml, maybeRefreshBadges, routeBadgesApi } from "./lib/badges.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
 
@@ -651,7 +652,7 @@ try {
       const { results } = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(profileId).all();
       if (!results.length) return jsonResponse({ error: "Profile not found" }, 404);
       if (results[0].owner_id !== userId) return jsonResponse({ error: "Not your profile" }, 403);
-if (results[0].moderation_status === "suspended") return jsonResponse({ error: "This brand is suspended. Please contact BiziPlex support." }, 403);
+if (results[0].suspended_at || results[0].moderation_status === "rejected") return jsonResponse({ error: "This brand is suspended, so it can't be edited. Please contact BiziPlex support." }, 403);
 
       const body = await request.json();
 
@@ -953,6 +954,7 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
 { const partnerAdminResponse = await routePartnerAdminApi(request, env, ctx, url); if (partnerAdminResponse) return partnerAdminResponse; }
 { const boardResponse = await routeBoardApi(request, env, ctx, url); if (boardResponse) return boardResponse; }
 { const brandAdminResponse = await routeBrandAdminApi(request, env, ctx, url); if (brandAdminResponse) return brandAdminResponse; }
+{ const badgesResponse = await routeBadgesApi(request, env, ctx, url); if (badgesResponse) return badgesResponse; }
     // -----------------------------------------------------------------
     // Product engagement — views, likes, star ratings (preset-text,
     // no free-text reviews), shares, reports, LiyX AI summaries.
@@ -1592,11 +1594,19 @@ if (url.pathname === "/partner-terms") return await renderPartnerTerms(url, env)
     if (results.length === 0) return jsonResponse({ found: false, slug }, 404);
 
     const profile = results[0];
+    if (profile.suspended_at) return jsonResponse({ found: true, status: "suspended", slug });
     if (profile.moderation_status !== "approved") {
       return jsonResponse({ found: true, status: "pending_review", slug });
     }
 
-profile.is_verified = computeIsVerified(profile) ? 1 : 0;
+profile.is_verified = 0;   // the old "Verified" tick is retired; badges now come from lib/badges.js
+delete profile.suspended_reason;
+try {
+  const bdefs = await getBadgeDefs(env), bkeys = badgesFromProfile(profile);
+  profile.badges_html = badgeChipsHtml(bkeys, bdefs, { surface: "brand", max: 5 });
+  profile.badges_bio_html = badgeChipsHtml(bkeys, bdefs, { surface: "bio", max: 5 });
+  ctx.waitUntil(maybeRefreshBadges(env, profile));
+} catch (e) { /* badges must never break the page */ }
 try {
   const { limits: pl } = await getProfileLimits(env, profile);
   if (!publicEntitlements(pl).videoAllowed && profile.youtube_url) {
@@ -1627,6 +1637,7 @@ try {
 ctx.waitUntil(runShopMaintenance(env)); // exchange rates + YouTube health checks
 ctx.waitUntil(runPlanNightly(env)); // ends expired trials/plans, charges due renewals
 ctx.waitUntil(runPartnerNightly(env));
+ctx.waitUntil(runRound11Nightly(env));
   }
 };
 
@@ -1721,3 +1732,4 @@ function extractR2KeyFromUrl(url) {
   const match = url.match(/\/api\/image\/(.+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
+
