@@ -34,6 +34,7 @@ const SITE_NAME = IS_NEW_SITE ? "BiziPlex" : "Liyog World";
   if (mount) {
     init();
   }
+wireBadgeSheet();
 
   // 2026-08-14: fetch-with-timeout wrapper. Previously every fetch in
   // init() had no timeout at all — on a genuinely slow (not outright
@@ -79,6 +80,7 @@ const SITE_NAME = IS_NEW_SITE ? "BiziPlex" : "Liyog World";
       const data = await dataRes.json();
 
       if (!data.found) { showNotFoundScreen(slug); return; }
+if (data.status === "suspended") { showSuspendedScreen(); return; }
       if (data.status === "pending_review") { showPendingScreen(); return; }
 
       mount.innerHTML = templateHtml;
@@ -111,6 +113,7 @@ const SITE_NAME = IS_NEW_SITE ? "BiziPlex" : "Liyog World";
     const verified = document.getElementById("lp-verified");
     if (verified && p.moderation_status === "approved" && p.is_verified) verified.hidden = false;
 
+bindBadges(p);
     const editBtn = document.getElementById("lp-edit-toggle");
     if (editBtn && isOwner) {
       editBtn.hidden = false;
@@ -188,6 +191,34 @@ if (window.LiyogShopUI) window.LiyogShopUI.mountProfileCollections(p, isOwner);
     real_estate: "Real Estate", agriculture: "Agriculture",
     events: "Events & Entertainment", logistics: "Logistics & Delivery", other: "Other"
   };
+
+function bindBadges(p) {
+    const box = document.getElementById("lp-badges");
+    if (box && p.badges_html) { box.innerHTML = p.badges_html; box.hidden = false; }
+  }
+  function showSuspendedScreen() {
+    mount.innerHTML = `<div class="lp-root"><div class="lp-state-screen"><h2>This Brand Is Unavailable</h2><p>This brand profile isn't available right now.</p></div></div>`;
+  }
+  // One tap handler for every badge on every page that loads this file: opens a small window that explains the badge.
+  function wireBadgeSheet() {
+    document.addEventListener("click", (e) => {
+      const chip = e.target.closest && e.target.closest("[data-bdg]");
+      if (!chip) return;
+      e.preventDefault(); e.stopPropagation();
+      let overlay = document.getElementById("lp-badge-sheet-overlay");
+      if (!overlay) {
+        overlay = document.createElement("div");
+        overlay.className = "lp-sheet-overlay";
+        overlay.id = "lp-badge-sheet-overlay";
+        getOverlayHost().appendChild(overlay);
+        overlay.addEventListener("click", (ev) => { if (ev.target === overlay) closeSheet(overlay); });
+      }
+      const icon = chip.querySelector(".bz-bdg-ic svg");
+      overlay.innerHTML = `<div class="lp-sheet"><div class="lp-sheet-top-bar"><div class="lp-sheet-handle"></div><button class="lp-sheet-close" id="lp-badge-sheet-close" type="button" aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div><div class="bz-bdg-sheet" style="${escAttr(chip.getAttribute("style") || "")}"><span class="bz-bdg-big">${icon ? icon.outerHTML : ""}</span><h3>${escHtml(chip.dataset.n)}</h3>${chip.dataset.d ? `<p>${escHtml(chip.dataset.d)}</p>` : ""}</div></div>`;
+      document.getElementById("lp-badge-sheet-close").addEventListener("click", () => closeSheet(overlay));
+      openSheet(overlay);
+    }, true);
+  }
 
   function bindCategoryBadge(categorySlug) {
     const badge = document.getElementById("lp-category-badge");
@@ -379,6 +410,8 @@ if (window.LiyogShopUI) window.LiyogShopUI.mountProfileCollections(p, isOwner);
     logo.src = p.logo_url || "";
     logo.alt = `${p.business_name} logo`;
     name.textContent = p.business_name;
+const bb = document.getElementById("lp-sheet-badges");
+    if (bb) { bb.innerHTML = p.badges_bio_html || ""; bb.hidden = !p.badges_bio_html; }
     body.innerHTML = cleanBioHtml;
 
     ctaRow.innerHTML = "";
