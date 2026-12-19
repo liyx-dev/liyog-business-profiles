@@ -504,3 +504,46 @@ body.bz-site { overflow-x: clip; }
 .bz-co-acts .bz-st-mini:hover:not(:disabled) { border-color: var(--liyog-green); color: var(--liyog-green-dark); }
 .bz-co-acts .bz-st-mini:disabled { opacity: .4; cursor: not-allowed; }
 .bz-co-err { text-align: center; padding: 18px 8px; color: var(--ink-soft); }
+
+/* =====================================================================
+   BIZIPLEX — BADGES (Round 11). One look, used everywhere a badge appears.
+   Paste this at the END of shop.css (public pages). The same block is already inside studio-css and the admin page.
+   Colours come from each badge's own two colours (set in Admin > Badges), so a new badge needs no new CSS.
+   ===================================================================== */
+.bz-badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.bz-badges:empty { display: none; }
+.bz-badges[hidden] { display: none; }
+.bz-bdg { --b1: #00A94F; --b2: #0B7A3B; position: relative; display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 4px; border-radius: 999px; cursor: pointer; overflow: hidden; font: 800 12px/1 var(--font-body, system-ui, sans-serif); letter-spacing: .01em; color: var(--ink, #111); border: 1px solid color-mix(in srgb, var(--b1) 38%, transparent); background: linear-gradient(135deg, color-mix(in srgb, var(--b1) 15%, var(--surface, #fff)), color-mix(in srgb, var(--b2) 7%, var(--surface, #fff))); box-shadow: 0 1px 2px rgba(0,0,0,.06); transition: transform .15s ease, box-shadow .15s ease; -webkit-tap-highlight-color: transparent; }
+.bz-bdg:hover, .bz-bdg:focus-visible { transform: translateY(-1px); box-shadow: 0 4px 12px color-mix(in srgb, var(--b1) 30%, transparent); outline: none; }
+.bz-bdg-ic { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--b1), var(--b2)); box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 1px 3px rgba(0,0,0,.28); }
+.bz-bdg-ic svg { width: 13px; height: 13px; display: block; }
+.bz-bdg.is-compact { width: 30px; padding: 0; justify-content: center; }
+.bz-bdg.is-compact .bz-bdg-ic { width: 22px; height: 22px; }
+/* the quiet one: "Complete profile" is deliberately calmer than every paid or awarded badge */
+.bz-bdg-complete { height: 26px; font-weight: 700; font-size: 11.5px; box-shadow: none; background: color-mix(in srgb, var(--b1) 10%, var(--surface, #fff)); }
+.bz-bdg-complete .bz-bdg-ic { width: 18px; height: 18px; } .bz-bdg-complete .bz-bdg-ic svg { width: 11px; height: 11px; }
+/* the shining ones: the more a badge is worth, the richer it looks */
+.bz-bdg.is-glow { color: #fff; border-color: transparent; background: linear-gradient(135deg, var(--b1), var(--b2)); box-shadow: 0 4px 14px color-mix(in srgb, var(--b2) 38%, transparent); text-shadow: 0 1px 1px rgba(0,0,0,.25); }
+.bz-bdg.is-glow .bz-bdg-ic { background: rgba(255,255,255,.26); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); }
+.bz-bdg.is-glow::after { content: ""; position: absolute; top: 0; bottom: 0; width: 40%; left: -60%; background: linear-gradient(100deg, transparent, rgba(255,255,255,.55), transparent); transform: skewX(-18deg); animation: bz-bdg-shine 4.6s ease-in-out infinite; pointer-events: none; }
+.bz-bdg[data-bdg="plan_business"] { height: 32px; }
+.bz-bdg[data-bdg="plan_elite"] { height: 34px; font-size: 13px; padding-right: 14px; box-shadow: 0 6px 20px color-mix(in srgb, var(--b2) 50%, transparent), 0 0 0 2px color-mix(in srgb, var(--b1) 35%, transparent); }
+.bz-bdg[data-bdg="plan_elite"] .bz-bdg-ic { width: 26px; height: 26px; } .bz-bdg[data-bdg="plan_elite"] .bz-bdg-ic svg { width: 15px; height: 15px; }
+.bz-bdg.is-locked { filter: grayscale(.9); opacity: .55; }
+.bz-bdg.is-locked::after { display: none; }
+@keyframes bz-bdg-shine { 0%, 55% { left: -60%; } 100% { left: 130%; } }
+@media (prefers-reduced-motion: reduce) { .bz-bdg.is-glow::after { animation: none; display: none; } .bz-bdg { transition: none; } }
+/* where badges sit */
+.bz-badges-brand { justify-content: center; margin: 12px 0 0; }
+.bz-badges-bio { margin-top: 8px; }
+.bz-badges-seller { margin: -2px 0 12px; }
+.bz-badges-page { margin: 12px 0 0; }
+.lp-sheet-nameblock { display: flex; flex-direction: column; min-width: 0; }
+/* the small window that opens when a badge is tapped */
+.bz-bdg-sheet { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 6px 6px 14px; }
+.bz-bdg-big { width: 72px; height: 72px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--b1), var(--b2)); box-shadow: 0 10px 28px color-mix(in srgb, var(--b2) 40%, transparent), inset 0 2px 0 rgba(255,255,255,.4); }
+.bz-bdg-big svg { width: 38px; height: 38px; }
+.bz-bdg-sheet h3 { margin: 0; font: 800 20px var(--font-display, inherit); }
+.bz-bdg-sheet p { margin: 0; color: var(--ink-soft, #555); font-size: 14.5px; line-height: 1.5; max-width: 34ch; }
+.bz-bdg-sheet .bz-bdg-how { padding: 10px 14px; border-radius: 14px; background: var(--surface-soft, rgba(0,0,0,.05)); font-size: 13.5px; }
+
