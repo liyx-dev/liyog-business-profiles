@@ -73,6 +73,7 @@
     alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v5M12 16h.01"/>',
     wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/>',
     lock: '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    medal: '<circle cx="12" cy="15" r="5"/><path d="M8.5 3h3l1 5M15.5 3h-3l-1 5"/>',
     users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>'
   };
   function ic(n, size) { var s = size || 22; return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (P[n] || "") + "</svg>"; }
@@ -131,6 +132,7 @@
     { id: "profile", label: "Edit profile", icon: "edit" },
     { id: "inquiries", label: "Inquiries", icon: "chat", badge: function () { return S.stats && S.stats.inquiries ? S.stats.inquiries : null; } },
     { id: "earn", label: "Earn", icon: "gift" },
+    { id: "badges", label: "Badges", icon: "medal" },
     { id: "plan", label: "Plan", icon: "plan" }
   ];
   function pageMeta(id) { return NAV.filter(function (n) { return n.id === id; })[0] || NAV[0]; }
@@ -213,11 +215,11 @@
         '<div class="bz-st-net" id="st-net" role="status" hidden>' + ic("wifi", 18) + "<span>You're offline. We'll reconnect automatically.</span></div>" +
         '<div class="bz-st-app"><aside class="bz-st-side" id="st-side" aria-label="Studio menu"></aside><div class="bz-st-main">' +
         '<header class="bz-st-top" id="st-top"></header><nav class="bz-st-chips" id="st-chips" aria-label="Studio sections"></nav>' +
-        '<div class="bz-st-view" id="st-view" tabindex="-1"></div></div></div>' +
+        '<div id="st-notices"></div><div class="bz-st-view" id="st-view" tabindex="-1"></div></div></div>' +
         '<button type="button" class="bz-st-fab" id="st-fab" data-act="add" hidden aria-label="Add a product or service">' + ic("plus", 22) + "<span>Add</span></button>";
       S.framed = true;
     }
-    renderSide(); render(false);
+    renderSide(); render(false); loadNotices();
   }
   function brandInitial() { return esc(((S.p && S.p.business_name) || "?").charAt(0).toUpperCase()); }
   function planName() { if (S.ps && S.ps.planLabel) return S.ps.planLabel; var id = S.plan && S.plan.planId; return id ? cap(id) : "Free"; }
@@ -346,6 +348,41 @@
     } catch (e) { /* cosmetic */ }
   }
 
+
+  /* ------------------------------ messages from the team + badges ------------------------------ */
+  function loadNotices() {
+    var box = $("#st-notices"); if (!box || !S.p) return;
+    getJson("/api/studio/notices?profile_id=" + encodeURIComponent(S.p.id), 120000).then(function (d) {
+      S.suspended = !!d.suspended; S.adminHidden = d.adminHidden || 0;
+      box.innerHTML = (d.notices || []).map(function (n) {
+        var tone = n.kind === "suspended" || n.kind === "item_removed" ? "warn" : "gold";
+        return '<section class="bz-st-alert bz-st-alert-' + tone + ' bz-st-notice"><strong>' + esc(n.title) + "</strong><p>" + esc(n.body).replace(/\n/g, "<br>") + "</p>" + (n.dismissible ? '<button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-ghost" data-act="notice-x" data-id="' + n.id + '">Got it</button>' : "") + "</section>";
+      }).join("");
+    }).catch(function () { /* messages are a bonus: never block the Studio */ });
+  }
+  function loadTeamHidden(view, c) {
+    var box = $("#it-team", view); if (!box) return;
+    api("GET", "/api/studio/admin-hidden?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) {
+      if (c.stale()) return; var items = d.items || []; if (!items.length) { box.innerHTML = ""; return; }
+      box.innerHTML = '<h2 class="bz-st-h2">Hidden by the BiziPlex team</h2><p class="bz-st-note">Customers cannot see these items. They are still yours: nothing was deleted. You cannot edit, boost or delete them while they are hidden. If you think this is a mistake, please contact BiziPlex support.</p>' + items.map(function (x) {
+        return '<div class="bz-team-row">' + (x.image_url ? '<img class="bz-img" src="' + esc(x.image_url) + '" alt="" loading="lazy" width="56" height="56">' : '<span class="bz-it-ph">' + ic("items", 22) + "</span>") + '<div><strong>' + esc(x.name) + '</strong><small>' + (x.price_display ? esc(x.price_display) + " · " : "") + "Hidden" + (x.admin_hidden_at ? " on " + esc(fmtDate(x.admin_hidden_at)) : "") + "</small>" + (x.admin_reason ? "<small>Reason: " + esc(x.admin_reason) + "</small>" : "") + "</div></div>";
+      }).join("");
+    }).catch(function () { box.innerHTML = ""; });
+  }
+  function loadBdg() {
+    if (S.bdg && Date.now() - (S.bdgAt || 0) < 300000) return Promise.resolve(S.bdg);
+    return api("GET", "/api/studio/badges?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) { S.bdg = d; S.bdgAt = Date.now(); return d; }).catch(function () { return S.bdg || null; });
+  }
+  function openBadgeInfo(el) {
+    var ov = document.createElement("div"); ov.className = "bz-ea-sheet-ov";
+    var icon = el.querySelector(".bz-bdg-ic svg"), st = el.getAttribute("style") || "";
+    ov.innerHTML = '<div class="bz-ea-sheet" role="dialog" aria-modal="true" aria-label="Badge"><div class="bz-ea-sheet-head"><strong>Badge</strong><button type="button" class="bz-ea-x" aria-label="Close">✕</button></div><div class="bz-bdg-sheet" style="' + esc(st) + '"><span class="bz-bdg-big">' + (icon ? icon.outerHTML : "") + "</span><h3>" + esc(el.dataset.n) + "</h3>" + (el.dataset.d ? "<p>" + esc(el.dataset.d) + "</p>" : "") + (el.dataset.h ? '<p class="bz-bdg-how"><strong>How to get it:</strong> ' + esc(el.dataset.h) + "</p>" : "") + "</div></div>";
+    document.body.appendChild(ov); var prev = document.body.style.overflow; document.body.style.overflow = "hidden";
+    function close() { ov.remove(); document.body.style.overflow = prev; document.removeEventListener("keydown", onKey); }
+    function onKey(e) { if (e.key === "Escape") close(); }
+    document.addEventListener("keydown", onKey); ov.onclick = function (e) { if (e.target === ov) close(); }; $(".bz-ea-x", ov).onclick = close;
+  }
+
   var PAGES = {};
 
   /* ---- Home ---- */
@@ -412,7 +449,7 @@
         '<section class="bz-st-card bz-it-head"><div class="bz-it-usage"><strong>' + realCount + "</strong> of <strong>" + (max >= 1000000 ? "unlimited" : max) + '</strong> items used' + (max < 1000000 ? '<div class="bz-st-bar"><span style="width:' + Math.min(100, Math.round(realCount / Math.max(1, max) * 100)) + '%"></span></div>' : "") + "</div>" +
         (full ? '<button type="button" class="bz-st-btn bz-st-btn-gold" data-act="upgrade">Upgrade to add more</button>' : '<button type="button" class="bz-st-btn bz-st-btn-primary" data-act="add">' + ic("plus", 18) + "<span>Add item</span></button>") + "</section>" +
         '<div class="bz-it-tools"><label class="bz-st-search">' + ic("search", 18) + '<input id="it-q" type="search" placeholder="Search your items" autocomplete="off" aria-label="Search your items"></label><div class="bz-st-seg" id="it-f" role="tablist"></div></div>' +
-        '<div id="it-list" class="bz-it-list"></div><div id="it-more" class="bz-it-more"></div><div id="it-hidden"></div>';
+        '<div id="it-list" class="bz-it-list"></div><div id="it-more" class="bz-it-more"></div><div id="it-hidden"></div><div id="it-team"></div>';
       var listEl = $("#it-list", view), moreEl = $("#it-more", view), fEl = $("#it-f", view);
       var alertTop = alertHtml(); if (alertTop) view.insertAdjacentHTML("afterbegin", alertTop);
       function match(x) {
@@ -453,7 +490,7 @@
         });
       }
       draw();
-      loadHidden(view, c);
+      loadHidden(view, c); loadTeamHidden(view, c);
       $("#it-q", view).addEventListener("input", debounce(function (e) { st.q = e.target.value.trim(); st.n = 10; draw(); }, 160));
       function onClick(e) {
         var f = e.target.closest("[data-f]"); if (f) { st.f = f.dataset.f; st.n = 10; draw(); return; }
@@ -605,11 +642,13 @@
     if (pt && pt.enabled && !pt.joined && items >= 1) add("partner-join", "tip", "gold", "Earn with BiziPartner", "Bring brands to BiziPlex and earn when they pay for a plan. Free to join.", { label: "See how", go: "earn" }, 50, { homeSkip: false });
     if (pt && pt.joined && pt.ready > 0) add("partner-ready", "celebrate", "green", "₦" + Math.round(pt.ready / 100).toLocaleString() + " is ready to cash out", "Your BiziPartner earnings are waiting for you.", { label: "Open Earn", go: "earn" }, 85);
     if (pt && pt.joined && pt.locked > 0 && ps && ps.planId === "free") add("partner-locked", "task", "warn", "₦" + Math.round(pt.locked / 100).toLocaleString() + " is saved for you", "Choose a paid plan to unlock it. It is kept for a limited time.", { label: "See plans", act: "upgrade" }, 84, { kind: "plan" });
+    var bg = S.bdg; if (bg && bg.complete && !bg.complete.have && bg.completeness && bg.completeness.total) { var left = bg.completeness.total - bg.completeness.done; if (left > 0) add("bdg-complete", "task", "gold", "You are " + left + " step" + (left === 1 ? "" : "s") + " from the Complete profile badge", "Finish your page and earn a badge customers can see on your brand.", { label: "See what is left", go: "badges" }, 72); }
     var hidden = bdDismissed(), now = Date.now();
     cards = cards.filter(function (c) { var t = hidden[c.id]; return !(t && now - t < (BD_TTL[c.kind] || 3) * 86400000); });
     cards.sort(function (a, b2) { return b2.pri - a.pri; });
     return cards;
   }
+  var _lb = loadBoard; loadBoard = function () { return Promise.all([_lb(), loadBdg()]).then(function (r) { return r[0]; }); };
   function boardCount() { try { return S.board && S.board.enabled !== false ? Math.min(9, boardCards().filter(function (c) { return c.kind !== "celebrate"; }).length) : 0; } catch (e) { return 0; } }
   function bdCardHtml(c) {
     var cta = c.cta ? (c.cta.href ? '<a class="bz-st-btn bz-st-btn-sm bz-st-btn-primary" href="' + esc(c.cta.href) + '"' + (/^https:/.test(c.cta.href) ? ' target="_blank" rel="noopener"' : "") + ">" + esc(c.cta.label) + "</a>"
@@ -628,6 +667,7 @@
   var _homePage = PAGES.home;
   PAGES.home = function (view, c) {
     var r = _homePage(view, c);
+    try { var ht = view.querySelector(".bz-st-hero-t"); if (ht) { ht.insertAdjacentHTML("beforeend", '<div class="bz-badges" id="st-bdg-row" style="margin-top:8px"></div>'); loadBdg().then(function (b) { var row = $("#st-bdg-row", view); if (row && b && b.mineHtml) row.innerHTML = b.mineHtml; }); } } catch (e) { /* cosmetic */ }
     var hero = view.querySelector ? view.querySelector(".bz-st-hero") : null, tag = '<div id="bd-strip"></div>';
     if (hero && hero.insertAdjacentHTML) hero.insertAdjacentHTML("afterend", tag); else view.insertAdjacentHTML("afterbegin", tag);
     paintStrip(view);
@@ -687,7 +727,7 @@
       var TABS = [["overview", "Overview"], ["cashout", "Cash out"], ["brought", "Brands I brought"], ["history", "History"]];
       var tab = S.earnTab || "overview";
       html = termsNotice + (paused ? '<section class="bz-st-alert bz-st-alert-warn"><strong>Your BiziPartner account is ' + esc(partner.status) + '</strong><p>New earnings are on hold. Please contact support if you think this is a mistake.</p></section>' : "") +
-        '<section class="bz-st-card bz-ea-hero"><span class="bz-st-pill gold">BiziPartner</span><div class="bz-ea-money"><span>Ready to cash out</span><strong>' + ngn(W.spendable) + '</strong></div>' +
+        '<section class="bz-st-card bz-ea-hero"><span class="bz-st-pill gold">BiziPartner</span><div class="bz-ea-money"><span>Ready to cash out</span><strong>' + ngn(W.spendable) + '</strong>' + (d.fx && d.fx.ngnPerUnit ? '<small class="bz-st-note">about $' + (W.spendable / 100 / d.fx.ngnPerUnit).toFixed(2) + ' at today\'s rate (an estimate)</small>' : '') + '</div>' +
         '<div class="bz-st-stats bz-st-stats-2"><div class="bz-st-stat"><strong>' + ngn(W.pending) + '</strong><span>Waiting (' + R.holdDays + ' days)</span></div><div class="bz-st-stat"><strong>' + ngn(W.lifetime) + '</strong><span>Earned so far</span></div></div>' +
         (W.locked > 0 ? '<p class="bz-st-note"><strong>' + ngn(W.locked) + '</strong> is saved for you. It unlocks when the brand that invited them is on a paid plan (kept ' + R.lockedDays + ' days).</p>' : "") +
         (W.review > 0 ? '<p class="bz-st-note">' + ngn(W.review) + " is being checked by our team.</p>" : "") +
@@ -825,6 +865,28 @@
     }).catch(function (e) { if (!c.stale()) view.innerHTML = '<div class="bz-st-card bz-st-center"><p>' + esc(e.message || "This didn't load.") + '</p><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="retry">Try again</button></div>'; });
   };
 
+
+  /* ---- Badges ---- */
+  PAGES.badges = function (view, c) {
+    return api("GET", "/api/studio/badges?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) {
+      if (c.stale()) return; S.bdg = d; S.bdgAt = Date.now();
+      var comp = d.completeness || { steps: [], done: 0, total: 0, waitDays: 0 }, pct = comp.total ? Math.round(comp.done / comp.total * 100) : 100, html = "";
+      html += '<section class="bz-st-card bz-bd-hero"><span class="bz-st-pill gold">Badges</span><h2>Your badges</h2><div class="bz-badges">' + (d.mineHtml || '<p class="bz-st-note" style="margin:0">You have no badges yet. Earn your first one below.</p>') + '</div><p class="bz-st-note" style="margin-top:12px">Badges show on your public page, so customers trust you faster. Tap any badge to see what it means.</p></section>';
+      if (d.complete) {
+        html += '<section class="bz-st-card"><div class="bz-st-progress-top"><strong>' + esc(d.complete.label) + "</strong><span>" + (d.complete.have ? "Earned" : pct + "%") + '</span></div><div class="bz-badges" style="margin:8px 0 12px">' + d.complete.html + "</div>" +
+          (d.complete.have ? '<p class="bz-st-note">You earned it. Keep your page complete to keep it.</p>' : '<div class="bz-st-bar"><span style="width:' + pct + '%"></span></div>' +
+            comp.steps.map(function (s) { return '<div class="bz-step' + (s.done ? " is-done" : "") + '"><span class="bz-step-dot">' + (s.done ? ic("check", 14) : "") + '</span><div class="bz-step-body"><strong>' + esc(s.label) + "</strong><small>" + esc(s.hint) + "</small></div>" + (s.done ? "" : '<button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-primary" data-go="' + esc(s.go) + '">Do it</button>') + "</div>"; }).join("") +
+            (comp.waitDays > 0 ? '<p class="bz-st-note">Almost there: your page also needs to be ' + comp.waitDays + " more day" + (comp.waitDays === 1 ? "" : "s") + " old.</p>" : "")) + "</section>";
+      }
+      if (d.plans && d.plans.length) {
+        html += '<section class="bz-st-card"><h3 class="bz-st-h3">Premium badges</h3><p class="bz-st-note">Paid plans come with a badge that stands out on your page. The higher the plan, the richer the badge.</p>' +
+          d.plans.map(function (x) { return '<div class="bz-bdg-plan-row"><div><div class="bz-badges">' + x.html + "</div><small>" + esc(x.description || "") + "</small></div>" + (x.have ? '<span class="bz-st-pill green">Yours</span>' : '<button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-act="upgrade">Unlock</button>') + "</div>"; }).join("") + "</section>";
+      }
+      html += '<p class="bz-st-note" style="text-align:center">Badges update within ' + (d.refreshHours || 24) + " hours of a change. Plan changes show straight away.</p>";
+      view.innerHTML = html;
+    });
+  };
+
   /* ---- Plan ---- */
   PAGES.plan = function (view) {
     var pl = S.plan || { planId: "free", limits: {} }, L = pl.limits || {}, st = S.stats || {}, ps = S.ps, used = (st.products || 0) + (st.services || 0);
@@ -859,10 +921,12 @@
 
   /* ------------------------------ actions (one delegated listener) ------------------------------ */
   root.addEventListener("click", function (e) {
+    var bdEl = e.target.closest("[data-bdg]"); if (bdEl) { e.preventDefault(); return openBadgeInfo(bdEl); }
     var goEl = e.target.closest("[data-go]");
     if (goEl && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(goEl.dataset.go); return; }
     var a = e.target.closest("[data-act]"); if (!a) { var bo = e.target.closest("[data-boost]"); if (bo) boostScope(bo.dataset.boost); return; }
     var act = a.dataset.act, p = S.p;
+    if (act === "notice-x") { a.disabled = true; return api("POST", "/api/studio/notice-dismiss", { profile_id: p.id, id: Number(a.dataset.id) }).then(function () { bust("g:/api/studio/notices"); var sec = a.closest(".bz-st-notice"); if (sec) sec.remove(); }).catch(function (er) { toast(er.message, "error"); a.disabled = false; }); }
     if (act === "reload") return location.reload();
     if (act === "retry" || act === "refresh") return refreshPage();
     if (act === "trial") {
