@@ -76,6 +76,7 @@ export async function handleCreateProduct(request, env, userId) {
   if (!profileRows.length) return jsonResponse({ error: "Profile not found." }, 404);
   const profile = profileRows[0];
   if (profile.owner_id !== userId) return jsonResponse({ error: "Not your profile." }, 403);
+if (profile.suspended_at || profile.moderation_status === "rejected") return jsonResponse({ error: "Your brand is suspended, so you can't add items right now. Please contact BiziPlex support." }, 403);
 
   try {
     const { limits } = await getProfileLimits(env, profile);
@@ -121,12 +122,14 @@ export async function handleCreateProduct(request, env, userId) {
 export async function handleUpdateProduct(request, env, userId, productId) {
   const { results: rows } = await env.DB.prepare(
     `SELECT products.*, profiles.owner_id AS profile_owner_id, profiles.default_currency AS p_default_currency,
-            profiles.store_country AS p_store_country, profiles.tier_id AS p_tier_id, profiles.max_products AS p_max_products
+            profiles.store_country AS p_store_country, profiles.tier_id AS p_tier_id, profiles.max_products AS p_max_products, profiles.suspended_at AS p_suspended
      FROM products JOIN profiles ON products.profile_id = profiles.id WHERE products.id = ?`
   ).bind(productId).all();
   if (!rows.length) return jsonResponse({ error: "Product not found." }, 404);
   const cur = rows[0];
   if (cur.profile_owner_id !== userId) return jsonResponse({ error: "Not your product." }, 403);
+if (cur.admin_hidden) return jsonResponse({ error: "This item is hidden by the BiziPlex team, so it can't be edited right now." }, 403);
+  if (cur.p_suspended) return jsonResponse({ error: "Your brand is suspended, so you can't edit items right now." }, 403);
 
   const body = await request.json().catch(() => ({}));
   const host = new URL(request.url).hostname;
@@ -137,7 +140,7 @@ export async function handleUpdateProduct(request, env, userId, productId) {
       if (!checkText(body.name).passed) return jsonResponse({ error: "That name isn't allowed. Please rephrase it." }, 422);
       updates.name = String(body.name).slice(0, 80);
       if (cur.is_draft) {
-        const { limits } = await getProfileLimits(env, { tier_id: cur.p_tier_id, max_products: cur.p_max_products });
+        const { limits } = await getProfileLimits(env, { id: cur.profile_id, tier_id: cur.p_tier_id, max_products: cur.p_max_products })
         const counts = await countProducts(env, cur.profile_id);
         if (!hasRoom(counts.real, limits.max_products)) return jsonResponse({ error: `You've reached your limit of ${limits.max_products} listings. Upgrade your plan to add more.` }, 403);
         updates.is_draft = 0;
@@ -191,10 +194,11 @@ export async function handleUpdateProduct(request, env, userId, productId) {
 
 export async function handleDeleteProduct(env, userId, productId) {
   const { results } = await env.DB.prepare(
-    "SELECT products.id, profiles.owner_id AS profile_owner_id FROM products JOIN profiles ON products.profile_id = profiles.id WHERE products.id = ?"
+    "SELECT products.id, products.admin_hidden, profiles.owner_id AS profile_owner_id FROM products JOIN profiles ON products.profile_id = profiles.id WHERE products.id = ?"
   ).bind(productId).all();
   if (!results.length) return jsonResponse({ error: "Product not found." }, 404);
   if (results[0].profile_owner_id !== userId) return jsonResponse({ error: "Not your product." }, 403);
+if (results[0].admin_hidden) return jsonResponse({ error: "This item is hidden by the BiziPlex team, so it can't be deleted right now." }, 403);
   // Free the stored photos too (only files inside THIS user's own folder are ever touched).
   let removedKeys = [];
   try {
