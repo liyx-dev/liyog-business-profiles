@@ -24,6 +24,10 @@ export const SETTING_DEFS = {
   trial_plan_id:        { def: "plus", type: "plan", group: "Free trial", label: "Plan given during the trial" },
   trial_per_user:       { def: "1", type: "int", min: 1, max: 5, group: "Free trial", label: "Trials allowed per person (across all their brands)" },
   reminder_days:        { def: "3,1", type: "list", group: "Free trial", label: "Remind them when this many days are left (e.g. 3,1)" },
+  gift_blocks_trial:    { def: "1", type: "bool", group: "Free trial", label: "A brand on a plan YOU gave cannot start the free trial (it already has a free experience)" },
+  on_paid_trial:        { def: "extend", type: "choice", options: ["extend", "end", "keep"], group: "When a brand pays", label: "When a brand on a free trial pays: extend = trial stops and its remaining days are ADDED to the paid plan, end = trial just stops, keep = trial runs to its end (the better plan wins meanwhile)" },
+  on_paid_gift:         { def: "end", type: "choice", options: ["end", "extend", "keep"], group: "When a brand pays", label: "When a brand on a plan YOU gave pays: end = the gift stops at once, extend = its remaining days are ADDED to the paid plan, keep = the gift runs to its end (the better plan wins meanwhile)" },
+  paid_extend_cap_days: { def: "30", type: "int", min: 0, max: 365, group: "When a brand pays", label: "The most bonus days a trial or gift can add to a paid plan" },
   sub_enabled:          { def: "1", type: "bool", group: "Paid plans", label: "Monthly / yearly plans switched on" },
   sub_billing_offered:  { def: "monthly,quarterly,semiannual,yearly", type: "list", group: "Paid plans", label: "Billing choices shown (monthly, quarterly, semiannual, yearly)" },
   sub_methods:          { def: "card,transfer,manual", type: "list", group: "Paid plans", label: "Ways to pay shown (card, transfer, manual)" },
@@ -69,6 +73,28 @@ export const SETTING_DEFS = {
   history_months:       { def: "0", type: "int", min: 0, max: 120, group: "Clean-up", label: "Remove finished history older than this many months (0 = keep everything). Never touches anything that changes a balance" },
   history_archive_r2:   { def: "1", type: "bool", group: "Clean-up", label: "Save a copy of removed history to storage first" },
   audit_months:         { def: "0", type: "int", min: 0, max: 120, group: "Clean-up", label: "Remove admin activity-log lines older than this many months (0 = keep)" },
+  badge_refresh_hours:  { def: "24", type: "int", min: 1, max: 720, group: "Badges", label: "How often (hours) a brand's badges are worked out again. Longer = fewer database reads. Changes you make by hand apply at once" },
+  badge_version:        { def: "1", type: "text", max: 24, group: "Badges", label: "Badge look version (it changes by itself when you press 'Apply badge changes now' in Admin > Badges)" },
+  badge_plan_includes_gift: { def: "1", type: "bool", group: "Badges", label: "A plan you GAVE a brand shows its plan badge" },
+  badge_plan_includes_trial:{ def: "0", type: "bool", group: "Badges", label: "A free TRIAL shows the plan badge (usually off: a badge should mean the brand pays)" },
+  badge_complete_enabled: { def: "1", type: "bool", group: "Badges", label: "The 'Complete profile' badge is switched on" },
+  complete_min_age_days:{ def: "1", type: "int", min: 0, max: 90, group: "Badges", label: "Complete profile: the page must be at least this many days old" },
+  complete_need_logo:   { def: "1", type: "bool", group: "Badges", label: "Complete profile needs a logo" },
+  complete_need_cover:  { def: "1", type: "bool", group: "Badges", label: "Complete profile needs a cover photo" },
+  complete_need_tagline:{ def: "1", type: "bool", group: "Badges", label: "Complete profile needs a tagline" },
+  complete_need_story:  { def: "1", type: "bool", group: "Badges", label: "Complete profile needs a brand story" },
+  complete_need_contact:{ def: "1", type: "bool", group: "Badges", label: "Complete profile needs a WhatsApp or phone number" },
+  complete_need_location:{ def: "1", type: "bool", group: "Badges", label: "Complete profile needs a city, address or map location" },
+  complete_min_gallery: { def: "3", type: "int", min: 0, max: 5, group: "Badges", label: "Complete profile needs at least this many gallery photos" },
+  complete_min_items:   { def: "3", type: "int", min: 0, max: 50, group: "Badges", label: "Complete profile needs at least this many finished listings (with a photo and a description)" },
+  complete_item_min_chars:{ def: "20", type: "int", min: 0, max: 500, group: "Badges", label: "A listing's description must have at least this many letters to count" },
+  complete_min_socials: { def: "0", type: "int", min: 0, max: 6, group: "Badges", label: "Complete profile needs at least this many social links (0 = not required)" },
+  notice_days_item:     { def: "14", type: "int", min: 0, max: 365, group: "Messages to brands", label: "Days a brand sees a message after you hide, restore or remove one of its items (0 = no message). You can change it for one action too" },
+  notice_days_brand:    { def: "30", type: "int", min: 0, max: 365, group: "Messages to brands", label: "Days a brand sees the 'your brand is back' message after you reinstate it" },
+  notice_footer:        { def: "If you think this is a mistake, please contact BiziPlex support.", type: "text", max: 200, group: "Messages to brands", label: "Line added at the end of every message to a brand" },
+  board_ai_approval:    { def: "1", type: "bool", group: "Studio Board", label: "The AI's quote must be approved by you before it shows" },
+  board_ai_quote_days:  { def: "1", type: "int", min: 1, max: 30, group: "Studio Board", label: "Days an AI quote shows once live (then it deletes itself)" },
+  board_admin_quote_days:{ def: "0", type: "int", min: 0, max: 365, group: "Studio Board", label: "Days a quote you write shows (0 = until you delete it)" },
   board_enabled:        { def: "1", type: "bool", group: "Studio Board", label: "Show the 'For you' board in every Studio" },
   board_quote_mode:     { def: "admin", type: "choice", options: ["off", "admin", "ai"], group: "Studio Board", label: "Quote of the day: off, written by you (Admin > Board), or written by the AI each day" },
   board_max_cards:      { def: "3", type: "int", min: 1, max: 8, group: "Studio Board", label: "How many tips show on the Studio home page" },
@@ -242,6 +268,7 @@ export async function applyPlanChange(env, profileId, opts = {}) {
   const eff = await recomputeEffectivePlan(env, profileId, opts);
   if (!eff) return null;
   const vis = await enforceVisibility(env, profileId);
+  if (eff.changed) { try { const b = await import("./badges.js"); await b.refreshBadges(env, profileId); } catch (e) { console.error("Badge refresh failed (non-fatal):", e); } }
   return { ...eff, ...vis };
 }
 
@@ -267,6 +294,7 @@ export async function startTrial(env, profile, { now = Date.now() } = {}) {
   if (!trialTier) return { ok: false, error: "The free trial isn't available right now." };
 
   const st = await getPlanStatus(env, profile, { now });
+  if (S.gift_blocks_trial && st.gift) return { ok: false, error: "Your brand already has a plan from BiziPlex, so the free trial isn't needed." };
   if (st.trial.used) return { ok: false, error: "You've already used your free trial on this brand." };
   if (st.trial.active) return { ok: false, error: "Your trial is already running." };
   const rowNow = await getRow(env, profile.id);
@@ -306,7 +334,8 @@ export async function getPlanStatus(env, profile, { now = Date.now() } = {}) {
     } catch (e) { /* table not created yet */ }
   }
   const used = !!(row && row.trial_count > 0);
-  const eligible = !!(S.trial_enabled && trialPlan && !used && !trialActive && usedByPerson < S.trial_per_user && rankOfTier(cat, paidTierOf(row, profile, cat, S, now)) < Number(trialPlan.rank));
+  const giftOn = !!(row && row.grant_tier_id && !row.paused_at && (!row.grant_ends_at || parseSql(row.grant_ends_at) > now) && cat.byTier[row.grant_tier_id]);
+  const eligible = !!(S.trial_enabled && trialPlan && !used && !trialActive && !(S.gift_blocks_trial && giftOn) && usedByPerson < S.trial_per_user && rankOfTier(cat, paidTierOf(row, profile, cat, S, now)) < Number(trialPlan.rank));
   const daysLeft = trialActive ? Math.max(1, Math.ceil((trialEnds - now) / DAY)) : 0;
 
   let hidden = 0;
