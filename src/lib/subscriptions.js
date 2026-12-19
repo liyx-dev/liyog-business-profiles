@@ -267,7 +267,21 @@ export async function confirmPayment(env, paymentId, authorization = null, { now
   const S = await getSettings(env), cat = await getCatalog(env);
   const months = (BILLING[pay.billing] || BILLING.monthly).months, endMs = parseSql(pay.current_period_end);
   const continuous = pay.sub_status !== "pending" && Number.isFinite(endMs) && (endMs > now || now - endMs < (S.sub_grace_days + 1) * DAY);
-  const start = continuous ? endMs : now, newEnd = addMonths(start, months);
+  const start = continuous ? endMs : now;
+  // A brand that PAYS while on a free trial or a plan you gave: what happens is YOUR setting (Settings > "When a brand pays").
+  let bonusMs = 0, dropTrial = false, dropGift = false;
+  try {
+    const { results: pr } = await env.DB.prepare("SELECT trial_tier_id, trial_ends_at, grant_tier_id, grant_ends_at, paused_at FROM profile_plan WHERE profile_id = ?").bind(pay.profile_id).all();
+    const prow = pr[0], cap = S.paid_extend_cap_days * DAY;
+    if (prow && !prow.paused_at && pay.kind !== "renewal") {
+      const trialLeft = prow.trial_tier_id ? parseSql(prow.trial_ends_at) - now : 0;
+      if (trialLeft > 0) { if (S.on_paid_trial === "extend") { bonusMs += trialLeft; dropTrial = true; } else if (S.on_paid_trial === "end") dropTrial = true; }
+      const giftLeft = prow.grant_tier_id ? (prow.grant_ends_at ? parseSql(prow.grant_ends_at) - now : cap) : 0;
+      if (giftLeft > 0) { if (S.on_paid_gift === "extend") { bonusMs += giftLeft; dropGift = true; } else if (S.on_paid_gift === "end") dropGift = true; }
+    }
+    bonusMs = Math.max(0, Math.min(bonusMs, cap));
+  } catch (e) { /* profile_plan not ready: no bonus, nothing dropped */ }
+  const newEnd = addMonths(start, months) + bonusMs;
   const reusable = authorization && authorization.reusable && authorization.authorization_code;
   const autoRenew = pay.method === "card" && (reusable || pay.auto_renew) ? 1 : 0;
 
@@ -287,8 +301,9 @@ export async function confirmPayment(env, paymentId, authorization = null, { now
   const tier = tierOfPlan(cat, pay.plan_id);
   await env.DB.prepare("INSERT OR IGNORE INTO profile_plan (profile_id) VALUES (?)").bind(pay.profile_id).run();
   await applyPlanChange(env, pay.profile_id, { now });   // lock in the brand's own plan BEFORE the subscription goes on top
-  await env.DB.prepare("UPDATE profile_plan SET sub_tier_id = ?, sub_ends_at = ?, updated_at = datetime('now') WHERE profile_id = ?")
+  await env.DB.prepare(`UPDATE profile_plan SET sub_tier_id = ?, sub_ends_at = ?${dropTrial ? ", trial_tier_id = NULL" : ""}${dropGift ? ", grant_tier_id = NULL, grant_ends_at = NULL" : ""}, updated_at = datetime('now') WHERE profile_id = ?`)
     .bind(tier, sqlTime(newEnd + S.sub_grace_days * DAY), pay.profile_id).run();
+  if (dropTrial || dropGift || bonusMs) await audit(env, "system", "paid_over_free_plan", pay.profile_id, `${dropTrial ? "trial ended " : ""}${dropGift ? "gift ended " : ""}${bonusMs ? "+" + Math.round(bonusMs / DAY) + " bonus days" : ""}`.trim());
   await applyPlanChange(env, pay.profile_id, { now });
   try { await creditCommission(env, paymentId, { now }); } catch (e) { console.error("Commission credit failed (the payment itself is confirmed):", e); }
   return { ok: true, periodEnd: sqlTime(newEnd), autoRenew: !!autoRenew };
@@ -533,4 +548,3 @@ export async function runPlanNightly(env) {
   return out;
 }
 
-              
