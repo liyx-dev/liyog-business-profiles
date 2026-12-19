@@ -201,7 +201,8 @@ export async function routeShopApi(request, env, ctx, url) {
     if (!profile) return fail("Not found", 404);
     return cachedPublic(request, ctx, 30, async () => {
       const { limits } = await getProfileLimits(env, profile);
-      const ent = publicEntitlements(limits);\n      const nCol = Math.max(0, Math.min(Number(limits.catalogue_collections_strip ?? 5), ent.maxCollections < 0 ? 1e9 : ent.maxCollections));
+      const ent = publicEntitlements(limits);
+      const nCol = Math.max(0, Math.min(Number(limits.catalogue_collections_strip ?? 5), ent.maxCollections < 0 ? 1e9 : ent.maxCollections));
       const nVid = Math.max(0, Number(limits.catalogue_videos_strip ?? 5));
       const nSvc = Math.max(0, Number(limits.catalogue_services_strip ?? 6));
       const first = (t, max) => { const x = String(t || "").replace(/\s+/g, " ").trim(); if (!x) return ""; const mm = x.match(/^(.{20,}?[.!?])(\s|$)/); const o = mm ? mm[1] : x; return o.length > max ? o.slice(0, max - 1).trim() + "…" : o; };
