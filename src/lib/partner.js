@@ -407,6 +407,7 @@ async function overviewFor(env, userId, now) {
   out.partner = { status: partner.status, activatedAt: partner.activated_at, country: partner.country_code, countryName: COUNTRY_NAMES[partner.country_code] || null, plan, ratePct: bps / 100, brands, basis: S.partner_plan_basis, needsTerms: partner.terms_version !== S.partner_terms_version,
     payout: { method: partner.payout_method, bankName: partner.bank_name, accountName: partner.account_name, last4: partner.account_last4, changedAt: partner.payout_changed_at, cooldownUntil: S.payout_details_cooldown_hours > 0 && Number.isFinite(changed) ? new Date(changed + S.payout_details_cooldown_hours * 3600e3).toISOString() : null } };
   out.wallet = bal;
+  if ((partner.country_code || "NG") !== "NG") { try { const rate = await ngnPerUnit(env, "USD"); if (rate) out.fx = { currency: "USD", ngnPerUnit: rate }; } catch (e) { /* estimate only */ } }
   out.cashOut = { ok: chk.ok, reason: chk.ok ? null : chk.reason, needDetails: !!chk.needDetails, minKobo: chk.minKobo, window: chk.window, payoutsEnabled: !!S.payouts_enabled };
   const { results: pays } = await env.DB.prepare("SELECT id, amount_ngn, fee_ngn, net_ngn, status, method, display_currency, display_amount, requested_at, paid_at, reference FROM payouts WHERE user_id = ? ORDER BY requested_at DESC LIMIT 10").bind(userId).all();
   out.payouts = pays;
@@ -453,7 +454,7 @@ export async function routePartnerApi(request, env, ctx, url) {
 
     if (method === "GET" && path === "/api/partner/referrals") {
       const off = Math.max(0, Number(url.searchParams.get("offset")) || 0), q = clean(url.searchParams.get("q") || "", 40), f = url.searchParams.get("f") || "all", brand = clean(url.searchParams.get("brand") || "", 60);
-      let where = "p.referred_by_profile_id IN (SELECT id FROM profiles WHERE owner_id = ?) AND p.id NOT IN (SELECT profile_id FROM referral_flags WHERE status = 'fake')"; const binds = [userId, userId];
+      let where = "p.referred_by_profile_id IN (SELECT id FROM profiles WHERE owner_id = ?) AND p.id NOT IN (SELECT profile_id FROM referral_flags WHERE status = 'fake')"; const binds = [userId];
       if (f === "paid") where += " AND p.tier_id IS NOT NULL"; else if (f === "free") where += " AND p.tier_id IS NULL";
       if (q) { where += " AND (p.business_name LIKE ? OR p.slug LIKE ?)"; binds.push(`%${q}%`, `%${q}%`); }
       if (brand) { where += " AND p.referred_by_profile_id IN (SELECT id FROM profiles WHERE owner_id = ? AND slug = ?)"; binds.push(userId, brand); }
