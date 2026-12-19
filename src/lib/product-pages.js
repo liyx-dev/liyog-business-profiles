@@ -15,6 +15,7 @@ import { siteHeadHtml, siteCssLinkHtml, siteHeaderHtml, siteFooterHtml, siteBott
 import { getProductImages, getCollectionForProduct, getCollectionItems } from "./shop-data.js"; // [R1]
 import { minorToMajorString } from "./money.js";                                                // [R1]   
  import { getProfileLimits, publicEntitlements, limitImages } from "./plans.js";                                              // [R3]
+import { getBadgeDefs, badgesFromProfile, badgeChipsHtml, maybeRefreshBadges } from "./badges.js";
 
 function escapeHtmlAttr(str) {
   return String(str || "")
@@ -48,7 +49,7 @@ function buildMetaDescription(description, priceDisplay, maxLen = 160) {
 
 async function getApprovedProfileBySlug(env, slug) {
   const { results } = await env.DB.prepare(
-    "SELECT id, slug, business_name, tagline, bio_html, logo_url, cover_url, business_category, is_active, moderation_status, referral_code, whatsapp_number, phone_number, store_city, store_country, response_time, tier_id, max_products, youtube_url FROM profiles WHERE slug = ?"
+    "SELECT id, slug, business_name, tagline, bio_html, logo_url, cover_url, business_category, is_active, moderation_status, referral_code, whatsapp_number, phone_number, store_city, store_country, response_time, tier_id, max_products, youtube_url, badges_json, badges_at FROM profiles WHERE slug = ?"
   ).bind(slug).all();
   if (!results.length || !results[0].is_active || results[0].moderation_status !== "approved") return null;
   return results[0];
@@ -57,6 +58,15 @@ async function getApprovedProfileBySlug(env, slug) {
 // [R1] Optional extras must never take a page down (for example if a database upgrade step was missed).
 async function safe(promise, fallback) {
   try { return await promise; } catch (e) { console.error("optional page query failed:", e); return fallback; }
+}
+
+// Badges for a brand: read from the brand row the page already loaded (no extra query), refreshed in the background when old.
+async function brandBadgesHtml(env, ctx, profile, surface) {
+  try {
+    const defs = await getBadgeDefs(env);
+    ctx.waitUntil(maybeRefreshBadges(env, profile));
+    return badgeChipsHtml(badgesFromProfile(profile), defs, { surface, max: 5 });
+  } catch (e) { return ""; }
 }
 
 // [R1] Services/flyers and unusually shaped photos sit whole on a soft blurred copy of themselves.
@@ -452,6 +462,7 @@ async function handleProductsListingPage(request, env, ctx, url) {
   const profile = await getApprovedProfileBySlug(env, brandSlug);
   if (!profile) return new Response("Not found", { status: 404 });
 
+const brandBadges = await brandBadgesHtml(env, ctx, profile, "page");
   const sp = url.searchParams;
   const VIEWS = ["products", "services", "collections", "videos"];
   const view = VIEWS.includes(sp.get("view")) ? sp.get("view") : "products";
@@ -655,7 +666,8 @@ if (ent.maxCollections >= 0) collections.splice(ent.maxCollections);   // only t
       <div class="lp-shop-hero">
         <h1 class="lp-shop-hero-title">${view === "products" ? "Products &amp; Services" : viewLabel}</h1>
         ${profile.tagline || view === "products" ? `<p class="lp-shop-hero-subtitle bz-tagline">${escapeHtmlAttr(profile.tagline || `Everything ${profile.business_name} offers, all in one place.`)}</p>` : ""}
-        <div class="lp-shop-hero-actions">
+       ${brandBadges ? `<div class="bz-badges bz-badges-page">${brandBadges}</div>` : ""} 
+<div class="lp-shop-hero-actions">
           <button type="button" class="lp-product-page-share-btn" id="lp-shop-page-share">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="10.6" x2="15.4" y2="6.4"/><line x1="8.6" y1="13.4" x2="15.4" y2="17.6"/></svg>
             <span>Share</span>
@@ -772,6 +784,7 @@ async function handleProductDetailPage(request, env, ctx, url) {
   const profile = await getApprovedProfileBySlug(env, brandSlug);
   if (!profile) return new Response("Not found", { status: 404 });
 
+const brandBadges = await brandBadgesHtml(env, ctx, profile, "product");
   const { results: productRows } = await env.DB.prepare(
     "SELECT * FROM products WHERE profile_id = ? AND (slug = ? OR id = ?) AND is_active = 1"
   ).bind(profile.id, productSlug, productSlug).all();
@@ -982,6 +995,8 @@ const gallery = images.length ? limitImages(images, entP.maxImages) : (product.i
         <span class="bz-seller-go">View Profile<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M9 18l6-6-6-6"/></svg></span>
       </a>
 
+${brandBadges ? `<div class="bz-badges bz-badges-seller">${brandBadges}</div>` : ""}
+
       <div class="bz-safe" role="note">${IC.shield}<p><strong>Stay safe.</strong> ${siteNameFor(url)} doesn't control chats or payments that happen outside the platform. Meet in safe places and never pay for something you haven't confirmed.</p></div>
 
       <div class="lp-product-page-actions">
@@ -1141,6 +1156,7 @@ async function handleCollectionPage(request, env, ctx, url) {
   const profile = await getApprovedProfileBySlug(env, brandSlug);
   if (!profile) return new Response("Not found", { status: 404 });
 
+const brandBadges = await brandBadgesHtml(env, ctx, profile, "page");
   let col;
   try {
     const { results } = await env.DB.prepare(
@@ -1187,7 +1203,7 @@ const entC = publicEntitlements((await safe(getProfileLimits(env, profile), { li
           ${collectionCoverHtml(cover, "bz-pl-cover")}
           <h1 class="bz-pl-title">${escapeHtmlAttr(col.title)}</h1>
           <p class="bz-pl-meta">${STACK_ICON} ${Number(col.item_count) || rows.length} item${col.item_count === 1 ? "" : "s"} · <span class="bz-pl-reach">${isPublic ? "Public collection" : `Only on ${escapeHtmlAttr(profile.business_name)}`}</span></p>
-          ${brandRowHtml(profile)}
+          ${brandRowHtml(profile)}${brandBadges ? `<div class="bz-badges bz-badges-seller">${brandBadges}</div>` : ""}
           ${col.description ? `<p class="bz-pl-desc">${escapeHtmlAttr(col.description)}</p>` : ""}
           ${SHARE_BTNS}
         </aside>
@@ -1217,6 +1233,7 @@ async function handleVideoPage(request, env, ctx, url) {
 
 if (!publicEntitlements((await safe(getProfileLimits(env, profile), { limits: {} })).limits || {}).videoAllowed) return new Response("Not found", { status: 404 });
 
+const brandBadges = await brandBadgesHtml(env, ctx, profile, "page");
   let products = [];
   try {
     ({ results: products } = await env.DB.prepare(
@@ -1256,8 +1273,8 @@ if (!publicEntitlements((await safe(getProfileLimits(env, profile), { limits: {}
           <div class="bz-vp-player">${videoFacadeHtml(current.vid, current.title)}</div>
           <h1 class="bz-pl-title">${escapeHtmlAttr(current.title)}</h1>
           <p class="bz-pl-meta"><span class="bz-tag">${escapeHtmlAttr(current.tag)}</span>${current.price_display ? ` <span class="bz-item-price"${fxAttrs(current)}>${escapeHtmlAttr(current.price_display)}</span>` : ""}</p>
-          ${brandRowHtml(profile)}
-          ${owner && owner.description ? `<p class="bz-pl-desc">${escapeHtmlAttr(owner.description)}</p>` : ""}
+             ${brandRowHtml(profile)}${brandBadges ? `<div class="bz-badges bz-badges-seller">${brandBadges}</div>` : ""}
+       ${owner && owner.description ? `<p class="bz-pl-desc">${escapeHtmlAttr(owner.description)}</p>` : ""}
           ${owner ? `<a class="bz-btn-link" href="${productHref(owner, brandSlug)}">View this ${owner.kind === "service" ? "service" : "product"} <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M9 18l6-6-6-6"/></svg></a>` : `<a class="bz-btn-link" href="/b/${encodeURIComponent(brandSlug)}">Visit ${escapeHtmlAttr(profile.business_name)} <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M9 18l6-6-6-6"/></svg></a>`}
           ${SHARE_BTNS}
           ${staySafeHtml(url, 3)}
