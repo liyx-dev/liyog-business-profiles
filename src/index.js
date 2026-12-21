@@ -51,6 +51,8 @@ import { renderPartnerTerms } from "./lib/partner-terms.js";
 import { routeBrandAdminApi, runRound11Nightly } from "./lib/brand-admin.js";
 import { getProfileLimits, publicEntitlements } from "./lib/plans.js";
 import { getBadgeDefs, badgesFromProfile, badgeChipsHtml, maybeRefreshBadges, routeBadgesApi } from "./lib/badges.js";
+import BADGES_CSS from "./assets/badges-css.txt";
+import { smartNotFound, renderBrandUnavailable } from "./lib/unavailable.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
 
@@ -238,6 +240,7 @@ if (url.pathname === "/site.css") {
     }
 
 if (url.pathname === "/shop.css") return new Response(SHOP_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
+if (url.pathname === "/badges.css") return new Response(BADGES_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
     if (url.pathname === "/shop-ui.js") return new Response(SHOP_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
     if (url.pathname === "/studio-ui.js") return new Response(STUDIO_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
 
@@ -1535,17 +1538,17 @@ if (url.pathname === "/api/boost/recap" && request.method === "GET") {
     // OG-tag logic and why each route is shaped the way it is.
     // -----------------------------------------------------------------
     if (url.pathname.match(/^\/products\/[^/]+$/)) {
-      return handleProductsListingPage(request, env, ctx, url);
+      return smartNotFound(await handleProductsListingPage(request, env, ctx, url), request, env, ctx, url);
     }
     if (url.pathname.match(/^\/product\/[^/]+\/[^/]+$/)) {
-      return handleProductDetailPage(request, env, ctx, url);
+      return smartNotFound(await handleProductDetailPage(request, env, ctx, url), request, env, ctx, url);
     }
 
 if (url.pathname.match(/^\/collection\/[^/]+\/[^/]+$/)) {
-      return handleCollectionPage(request, env, ctx, url);
+      return smartNotFound(await handleCollectionPage(request, env, ctx, url), request, env, ctx, url);
     }
     if (url.pathname.match(/^\/video\/[^/]+\/[^/]+$/)) {
-      return handleVideoPage(request, env, ctx, url);
+      return smartNotFound(await handleVideoPage(request, env, ctx, url), request, env, ctx, url);
     }
 
 // ---- Biziplex only: temporary root + signup page ----
@@ -1574,8 +1577,9 @@ if (url.pathname === "/partner-terms") return await renderPartnerTerms(url, env)
         let shellProfile = null;
         try {
           const { results: shellRows } = await env.DB.prepare(
-            "SELECT business_name, tagline, logo_url, cover_url, moderation_status FROM profiles WHERE slug = ? AND is_active = 1"
+            "SELECT business_name, tagline, logo_url, cover_url, moderation_status, suspended_at FROM profiles WHERE slug = ? AND is_active = 1"
           ).bind(slug.toLowerCase()).all();
+if (shellRows.length && shellRows[0].suspended_at) { const gone = await renderBrandUnavailable(url, env, ctx, slug); if (gone) return gone; }
           if (shellRows.length && shellRows[0].moderation_status === "approved") shellProfile = shellRows[0];
         } catch (e) { console.error("Shell profile lookup failed:", e); }
         const shellHtml = profileShellHtml(url, { slug, profile: shellProfile });
