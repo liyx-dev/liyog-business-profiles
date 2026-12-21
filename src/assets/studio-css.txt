@@ -360,3 +360,9 @@
 #bz-studio .bz-bdg-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
 #bz-studio .bz-bdg-plan-row small { display: block; color: var(--ink-soft); font-size: 12.5px; margin-top: 4px; max-width: 34ch; }
 
+/* Round 11b: items hidden by the team, shown inside My items as their own tab */
+#bz-studio .bz-it-team { opacity: .94; border-style: dashed; }
+#bz-studio .bz-it-team .bz-img, #bz-studio .bz-it-team .bz-it-ph { filter: grayscale(.45); }
+#bz-studio .bz-it-reason { margin: 6px 0 2px; font-size: 13px; line-height: 1.45; color: var(--ink); }
+#bz-studio .bz-st-pill.warn { background: rgba(217,48,37,.12); color: #B3261E; }
+
