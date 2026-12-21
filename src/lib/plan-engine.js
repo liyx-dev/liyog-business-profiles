@@ -95,6 +95,10 @@ export const SETTING_DEFS = {
   board_ai_approval:    { def: "1", type: "bool", group: "Studio Board", label: "The AI's quote must be approved by you before it shows" },
   board_ai_quote_days:  { def: "1", type: "int", min: 1, max: 30, group: "Studio Board", label: "Days an AI quote shows once live (then it deletes itself)" },
   board_admin_quote_days:{ def: "0", type: "int", min: 0, max: 365, group: "Studio Board", label: "Days a quote you write shows (0 = until you delete it)" },
+  unavail_enabled:      { def: "1", type: "bool", group: "Unavailable pages", label: "Show a friendly page (with suggestions) when a link can't show an item, shop or brand, instead of a bare 'Not found'" },
+  unavail_items:        { def: "6", type: "int", min: 2, max: 12, group: "Unavailable pages", label: "How many items to suggest on that page" },
+  unavail_use_ads:      { def: "1", type: "bool", group: "Unavailable pages", label: "When the brand itself is gone, suggest other brands (boosted ones first, same category)" },
+  unavail_deleted_status:{ def: "410", type: "choice", options: ["410", "404"], group: "Unavailable pages", label: "What Google is told for a DELETED item: 410 = gone for good (drops out faster), 404 = not found" },
   board_enabled:        { def: "1", type: "bool", group: "Studio Board", label: "Show the 'For you' board in every Studio" },
   board_quote_mode:     { def: "admin", type: "choice", options: ["off", "admin", "ai"], group: "Studio Board", label: "Quote of the day: off, written by you (Admin > Board), or written by the AI each day" },
   board_max_cards:      { def: "3", type: "int", min: 1, max: 8, group: "Studio Board", label: "How many tips show on the Studio home page" },
@@ -401,4 +405,3 @@ export async function runPlanMaintenance(env, { now = Date.now(), limit = 60 } =
   } catch (e) { /* tables may not exist yet */ }
   return out;
 }
-
