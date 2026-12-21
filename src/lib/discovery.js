@@ -46,6 +46,8 @@ import {
 import { verifySessionToken } from "./auth.js";
 import { inferCategoryFromContext } from "./context.js";
 import { buildTrackingTokens } from "./ad-analytics.js";
+import { isAdminRequest } from "./security.js";
+import { getBadgeDefs, badgesFromProfile, badgeChipsHtml } from "./badges.js";
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -93,7 +95,7 @@ async function detectViewerCountry(request, env) {
 }
 
 async function getServingContext(request, env, url) {
-  const adminOk = !!env.ADMIN_SECRET && request.headers.get("x-admin-secret") === env.ADMIN_SECRET;
+  const adminOk = isAdminRequest(request, env);
   const debug = adminOk && url.searchParams.get("debug") === "1";
   const forced = adminOk && url.searchParams.get("force") === "1";
 
@@ -219,6 +221,19 @@ async function buildCtaMap(env, boosted, keyField) {
   return map;
 }
 
+// Adds a short row of small badge icons to each card. The raw columns never leave the server.
+async function withBadges(env, items) {
+  try {
+    const defs = await getBadgeDefs(env);
+    return items.map((it) => {
+      const keys = badgesFromProfile({ badges_json: it.badges_json || it.profile_badges_json });
+      const html = badgeChipsHtml(keys, defs, { surface: "card", max: 2, compact: true });
+      const { badges_json, profile_badges_json, ...rest } = it;
+      return html ? { ...rest, badges_html: html } : rest;
+    });
+  } catch (e) { return items; }
+}
+
 function withDebug(payload, serving) {
   if (!serving.debug) return payload;
   return {
@@ -261,7 +276,7 @@ export async function handleSponsoredProfiles(request, env, servingOverride = nu
     combined = combined.concat(filler.map((p) => ({ ...p, isSponsored: false })));
   }
 
-  return jsonResponse(withDebug({ profiles: combined }, serving));
+  return jsonResponse(withDebug({ profiles: await withBadges(env, combined) }, serving));
 }
 
 /**
@@ -321,7 +336,7 @@ export async function handleSponsoredProducts(request, env, servingOverride = nu
     combined = combined.concat(filler.map((p) => ({ ...p, isSponsored: false })));
   }
 
-  return jsonResponse(withDebug({ products: combined }, serving));
+  return jsonResponse(withDebug({ products: await withBadges(env, combined) }, serving));
 }
 
 /**
@@ -354,7 +369,7 @@ export async function handleSponsoredCatalogues(request, env, servingOverride = 
     combined = combined.concat(filler.map((p) => ({ ...p, isSponsored: false })));
   }
 
-  return jsonResponse(withDebug({ catalogues: combined }, serving));
+  return jsonResponse(withDebug({ catalogues: await withBadges(env, combined) }, serving));
 }
 
 // ---------------------------------------------------------------------
@@ -365,7 +380,7 @@ async function hydrateProfiles(env, profileIds) {
   if (!profileIds.length) return [];
   const placeholders = profileIds.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT id, slug, business_name, business_category, tagline, logo_url, cover_url
+    `SELECT id, slug, business_name, business_category, tagline, logo_url, cover_url, badges_json
      FROM profiles
      WHERE id IN (${placeholders}) AND moderation_status = 'approved' AND is_active = 1`
   ).bind(...profileIds).all();
@@ -382,7 +397,7 @@ async function hydrateProducts(env, productIds) {
   const placeholders = productIds.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
     `SELECT pr.id, pr.profile_id, pr.name, pr.price_display, pr.image_url, pr.slug, pr.description, pr.view_count,
-            p.slug AS profile_slug, p.business_name AS profile_business_name, p.logo_url AS profile_logo_url
+            p.slug AS profile_slug, p.business_name AS profile_business_name, p.logo_url AS profile_logo_url, p.badges_json AS profile_badges_json
      FROM products pr
      JOIN profiles p ON p.id = pr.profile_id
      WHERE pr.id IN (${placeholders}) AND pr.is_active = 1 AND pr.is_draft = 0
@@ -416,7 +431,7 @@ async function fillWithRegularProfiles(env, { excludeIds, limit, requireProducts
   binds.push(limit);
 
   const { results } = await env.DB.prepare(
-    `SELECT id, slug, business_name, business_category, tagline, logo_url, cover_url
+    `SELECT id, slug, business_name, business_category, tagline, logo_url, cover_url, badges_json
      FROM profiles
      WHERE moderation_status = 'approved' AND is_active = 1 ${excludeClause} ${productsJoinClause}
      ${orderBy}
@@ -441,7 +456,7 @@ async function fillWithRegularProducts(env, { excludeIds, excludeProfileId, limi
 
   const { results } = await env.DB.prepare(
     `SELECT pr.id, pr.profile_id, pr.name, pr.price_display, pr.image_url, pr.slug, pr.description, pr.view_count,
-            p.slug AS profile_slug, p.business_name AS profile_business_name, p.logo_url AS profile_logo_url
+            p.slug AS profile_slug, p.business_name AS profile_business_name, p.logo_url AS profile_logo_url, p.badges_json AS profile_badges_json
      FROM products pr
      JOIN profiles p ON p.id = pr.profile_id
      WHERE pr.is_active = 1 AND pr.is_draft = 0 ${excludeClause} ${excludeProfileClause}
