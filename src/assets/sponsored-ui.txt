@@ -550,6 +550,7 @@
             ${subtitle}
           </div>
         </a>
+        ${profile.badges_html ? `<div class="bz-badges bz-badges-card">${profile.badges_html}</div>` : ""}
         ${adCtaRowHtml(profile, opts.linkMode)}
         ${profile.isSponsored ? adInfoTriggerHtml(profile.business_name, linkBase) : ""}
       </div>
@@ -747,7 +748,7 @@
     const ui = window.LiyogProductUI;
     const fakeProfile = fakeProfileFor(product);
     const cardHtml = ui.compactCardHtml(product, fakeProfile, false);
-    if (!product.isSponsored) return cardHtml;
+if (!product.isSponsored) return withCardBadges(cardHtml, product.badges_html);
 
     const href = ui.buildProductPageUrl(product, fakeProfile);
     const wrapper = document.createElement("div");
@@ -767,7 +768,18 @@
       cardEl.insertAdjacentHTML("afterbegin", adBadgeHtml());
       cardEl.insertAdjacentHTML("beforeend", adInfoTriggerHtml(product.profile_business_name || "This brand", href));
     }
-    return wrapper.innerHTML;
+    return withCardBadges(wrapper.innerHTML, product.badges_html);
+  }
+
+// A small row of badge icons at the top of a product card's text area. Tapping one explains it (handled in brands.js).
+  function withCardBadges(cardHtml, badges) {
+    if (!badges || typeof badges !== "string") return cardHtml;
+    const w = document.createElement("div");
+    w.innerHTML = cardHtml.trim();
+    const body = w.querySelector(".lp-prodcard-body");
+    if (!body) return cardHtml;
+    body.insertAdjacentHTML("afterbegin", `<div class="bz-badges bz-badges-card">${badges}</div>`);
+    return w.innerHTML;
   }
 
   function wireProductCards(scopeEl, products) {
