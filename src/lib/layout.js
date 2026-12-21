@@ -127,7 +127,7 @@ export function siteHeadHtml(origin) {
 
 /** Must be placed AFTER brands.css / product-pages.css so the brand palette wins. */
 export function siteCssLinkHtml(origin) {
-  return `<link rel="stylesheet" href="${origin}/site.css">`;
+  return `<link rel="stylesheet" href="${origin}/site.css">\n<link rel="stylesheet" href="${origin}/badges.css">`;
 }
 
 // ---------------------------------------------------------------------
@@ -289,3 +289,4 @@ export function profileShellHtml(url, { slug = null, profile = null } = {}) {
     scripts: ["/auth-ui.js", "/reviews-ui.js", "/tiers-ui.js", "/boost-ui.js", "/sponsored-ui.js", "/shop-ui.js", "/studio-ui.js", "/brands.js"]
   });
 }
+
