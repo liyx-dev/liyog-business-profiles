@@ -1,17 +1,22 @@
 /* =====================================================================
-   LIYOG WORLD — auth-ui.js
-   Handles Google Sign-In, the signup form (name/category/slug/consent),
-   and session state. Loaded only on states that need auth — the claim
-   screen and, later, the dashboard — not on every profile view.
+   BIZIPLEX — auth-ui.js   (Round 11b: premium sign-in / sign-up)
+   Same public API as before (LiyogAuth.init / getCurrentUser / renderSignInButton / renderSignupForm / logout),
+   same server calls, same element ids that other files read. What changed is how it looks and feels:
+     - one clear flow: Welcome (Google) -> Your brand -> You're live, with a step guide
+     - the secure sign-in button shows a loading state, and if it can't load there is a Retry (no dead end)
+     - returning members get "Open Studio" straight away (it used to only link to the public page)
+     - the site name follows the domain (BiziPlex on biziplex.com), real wording only
    ===================================================================== */
-
 (function () {
   "use strict";
 
-const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location.origin : "https://www.liyogworld.com.ng";
+  const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location.origin : "https://www.liyogworld.com.ng";
+  const ON_BIZIPLEX = /(^|\.)biziplex\.com$/.test(location.hostname);
+  const SITE_NAME = ON_BIZIPLEX ? "BiziPlex" : "Liyog World";
+  const SITE_HOST = ON_BIZIPLEX ? "biziplex.com" : "liyogworld.com.ng";
   let GOOGLE_CLIENT_ID = null;
 
-// Remember a referral code from the link (/join?ref=ojoka) for 30 days, even if the person signs in later.
+  // Remember a referral code from the link (/join?ref=ojoka) for 30 days, even if the person signs in later.
   (function rememberReferral() {
     try {
       const c = new URLSearchParams(window.location.search).get("ref");
@@ -23,28 +28,28 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
     return "";
   }
 
-  window.LiyogAuth = {
-    init,
-    getCurrentUser,
-    renderSignInButton,
-    renderSignupForm,
-    logout
-  };
+  window.LiyogAuth = { init, getCurrentUser, renderSignInButton, renderSignupForm, logout };
 
   let cachedUser = null;
+  let initPromise = null;
 
   async function init() {
-    try {
-      const cfgRes = await fetch(`${WORKER_BASE}/api/config`);
-      if (!cfgRes.ok) throw new Error(`Config fetch failed: ${cfgRes.status}`);
-      const cfg = await cfgRes.json();
-      GOOGLE_CLIENT_ID = cfg.google_client_id;
-      if (!GOOGLE_CLIENT_ID) throw new Error("No Google Client ID returned from /api/config");
-      await loadGoogleScriptWithTimeout();
-    } catch (err) {
-      console.error("LiyogAuth.init failed:", err);
-      throw err;
-    }
+    if (initPromise) return initPromise;
+    initPromise = (async () => {
+      try {
+        const cfgRes = await fetch(`${WORKER_BASE}/api/config`);
+        if (!cfgRes.ok) throw new Error(`Config fetch failed: ${cfgRes.status}`);
+        const cfg = await cfgRes.json();
+        GOOGLE_CLIENT_ID = cfg.google_client_id;
+        if (!GOOGLE_CLIENT_ID) throw new Error("No Google Client ID returned from /api/config");
+        await loadGoogleScriptWithTimeout();
+      } catch (err) {
+        initPromise = null;               // let "Try again" really try again
+        console.error("LiyogAuth.init failed:", err);
+        throw err;
+      }
+    })();
+    return initPromise;
   }
 
   function loadGoogleScriptWithTimeout() {
@@ -53,11 +58,13 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
       new Promise((_, reject) => setTimeout(() => reject(new Error("Google script load timed out")), 8000))
     ]);
   }
-
   function loadGoogleScript() {
     return new Promise((resolve, reject) => {
       if (window.google && window.google.accounts) { resolve(); return; }
+      const old = document.getElementById("bz-gsi");
+      if (old) old.remove();
       const script = document.createElement("script");
+      script.id = "bz-gsi";
       script.src = "https://accounts.google.com/gsi/client";
       script.onload = resolve;
       script.onerror = () => reject(new Error("Failed to load Google Sign-In script"));
@@ -80,23 +87,21 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
   async function logout() {
     await fetch(`${WORKER_BASE}/api/auth/logout`, { method: "POST", credentials: "include" });
     cachedUser = null;
+    try { localStorage.removeItem("bz_user"); } catch (e) { /* ignore */ }
     window.location.reload();
   }
 
-  /**
-   * Renders the Google Sign-In button into the given container element.
-   * onSuccess receives { user, profiles } once sign-in completes.
-   */
+  /** Renders the Google Sign-In button into containerEl. onSuccess receives { user, profiles } once sign-in completes. */
   function renderSignInButton(containerEl, onSuccess) {
     if (!window.google || !GOOGLE_CLIENT_ID) {
-      containerEl.innerHTML = `<p class="lp-auth-error">Sign-in is temporarily unavailable. Please try again shortly.</p>`;
+      containerEl.innerHTML = retryBlock("Sign-in couldn't load. Please check your connection.");
+      wireRetry(containerEl, () => mountGoogleButton(containerEl, onSuccess));
       return;
     }
-
     window.google.accounts.id.initialize({
       client_id: GOOGLE_CLIENT_ID,
       callback: async (response) => {
-        containerEl.innerHTML = renderAuthLoadingState();
+        containerEl.innerHTML = loadingBlock("Signing you in…");
         try {
           const marketingOptIn = document.getElementById("lp-consent-checkbox")?.checked || false;
           const res = await fetch(`${WORKER_BASE}/api/auth/google`, {
@@ -111,134 +116,169 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
           onSuccess(cachedUser);
         } catch (err) {
           console.error("Sign-in error:", err);
-          containerEl.innerHTML = `<p class="lp-auth-error">Something went wrong signing you in. Please try again.</p>`;
+          containerEl.innerHTML = retryBlock("We couldn't sign you in just now. Nothing was changed. Please try again.");
+          wireRetry(containerEl, () => mountGoogleButton(containerEl, onSuccess));
         }
       }
     });
-
     window.google.accounts.id.renderButton(containerEl, {
-      theme: "outline",
-      size: "large",
-      width: 280,
-      text: "continue_with",
-      shape: "pill"
+      theme: "outline", size: "large", width: Math.max(220, Math.min(320, (containerEl.clientWidth || 300))),
+      text: "continue_with", shape: "pill"
     });
   }
 
-  function renderAuthLoadingState() {
-    return `<div class="lp-auth-loading"><div class="lp-auth-spinner"></div><span>Signing you in…</span></div>`;
+  /** Shows a loading state, makes sure Google is ready, then draws the button (or a Retry). */
+  async function mountGoogleButton(slot, onSuccess) {
+    slot.innerHTML = loadingBlock("Loading secure sign-in…");
+    try {
+      if (!(window.google && window.google.accounts && GOOGLE_CLIENT_ID)) await init();
+      slot.innerHTML = "";
+      renderSignInButton(slot, onSuccess);
+    } catch (e) {
+      slot.innerHTML = retryBlock("Google sign-in couldn't load. This is usually a slow connection.");
+      wireRetry(slot, () => mountGoogleButton(slot, onSuccess));
+    }
+  }
+
+  function loadingBlock(text) { return `<div class="bz-au-loading" role="status" aria-live="polite"><span class="bz-au-spin"></span><span>${escHtml(text)}</span></div>`; }
+  function retryBlock(text) { return `<div class="bz-au-retry" role="alert"><p>${escHtml(text)}</p><button type="button" class="bz-au-btn bz-au-btn-ghost" data-bz-retry>Try again</button></div>`; }
+  function wireRetry(root, fn) { const b = root.querySelector("[data-bz-retry]"); if (b) b.addEventListener("click", fn); }
+
+  // ---------------------------------------------------------------------
+  // Step guide + small building blocks
+  // ---------------------------------------------------------------------
+  function stepsHtml(active) {
+    const names = ["Sign in", "Your brand", "You're live"];
+    return `<ol class="bz-au-steps" aria-label="Progress">${names.map((n, i) => `<li class="${i + 1 < active ? "is-done" : i + 1 === active ? "is-on" : ""}"${i + 1 === active ? ' aria-current="step"' : ""}><i>${i + 1 < active ? "✓" : i + 1}</i><span>${n}</span></li>`).join("")}</ol>`;
+  }
+  const CHECK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  function brandMarkHtml() {
+    return `<div class="bz-au-brand"><img src="/brand/logo-mark.png" width="40" height="40" alt="" onerror="this.style.display='none'"><span>${ON_BIZIPLEX ? "Bizi<b>Plex</b>" : "Liyog <b>World</b>"}</span></div>`;
   }
 
   /**
-   * Renders the full signup form: consent checkbox + Google button first
-   * (consent must exist before sign-in fires, since the callback reads it),
-   * then after sign-in succeeds, the brand-details step (name, category,
-   * slug with live availability).
+   * Welcome screen. First: consent + Google. After Google answers:
+   * a returning member goes to their brands, a new one goes to "Your brand".
    */
   function renderSignupForm(containerEl, prefillSlug) {
     containerEl.innerHTML = `
-      <div class="lp-auth-card">
-        <h2>Create Your Brand Profile</h2>
-        <p class="lp-auth-sub">Sign in with Google to get started — takes less than a minute.</p>
-        <label class="lp-consent-row">
-          <input type="checkbox" id="lp-consent-checkbox">
-          <span>I'd like to receive relevant updates and offers from Liyog World.</span>
-        </label>
-        <div id="lp-google-btn-slot"></div>
-        <p class="lp-auth-fineprint">By continuing, you agree to our use of your name, email, and photo to set up your account.</p>
-      </div>
-    `;
+      <div class="bz-au">
+        <div class="lp-auth-card bz-au-card">
+          ${brandMarkHtml()}
+          ${stepsHtml(1)}
+          <h2>${prefillSlug ? "Claim your link" : `Welcome to ${SITE_NAME}`}</h2>
+          ${prefillSlug ? `<p class="bz-au-claim"><span>${SITE_HOST}/b/</span><b>${escHtml(prefillSlug)}</b></p>` : ""}
+          <p class="lp-auth-sub bz-au-sub">${prefillSlug ? "Sign in with Google to make this link yours." : "Sign in with Google to open your Studio, or create your free brand profile in about a minute."}</p>
+          <ul class="bz-au-perks">
+            <li>${CHECK}<span>Your own link to share on WhatsApp, Instagram and anywhere</span></li>
+            <li>${CHECK}<span>List products and services with photos and prices</span></li>
+            <li>${CHECK}<span>Customers can message or call you straight from your page</span></li>
+          </ul>
+          <label class="lp-consent-row bz-au-consent">
+            <input type="checkbox" id="lp-consent-checkbox">
+            <span>Send me useful tips and updates from ${SITE_NAME}. <em>Optional. You can change this later.</em></span>
+          </label>
+          <div id="lp-google-btn-slot" class="bz-au-slot"></div>
+          <p class="lp-auth-fineprint bz-au-fine">We use your name, email and photo from Google to set up your account. We never post to your Google account.<br>Already have a brand profile? Use the same button to sign in.</p>
+        </div>
+      </div>`;
 
-    const btnSlot = document.getElementById("lp-google-btn-slot");
-    renderSignInButton(btnSlot, (authState) => {
-      if (authState.profiles && authState.profiles.length > 0 && !prefillSlug) {
-        renderDashboardRedirect(containerEl, authState);
-      } else {
-        renderBrandDetailsStep(containerEl, authState, prefillSlug);
-      }
+    const slot = document.getElementById("lp-google-btn-slot");
+    mountGoogleButton(slot, (authState) => {
+      if (authState.profiles && authState.profiles.length > 0 && !prefillSlug) renderDashboardRedirect(containerEl, authState);
+      else renderBrandDetailsStep(containerEl, authState, prefillSlug);
     });
   }
 
+  function statusLabel(s) { return s === "approved" ? ["Live", "ok"] : s === "pending" ? ["In review", "wait"] : ["Not live", "off"]; }
+
   function renderDashboardRedirect(containerEl, authState) {
+    const n = authState.profiles.length;
     containerEl.innerHTML = `
-      <div class="lp-auth-card">
-        <h2>Welcome back, ${escHtml(authState.user.name)}</h2>
-        <p class="lp-auth-sub">You already have ${authState.profiles.length} brand profile${authState.profiles.length > 1 ? "s" : ""}.</p>
-        <div class="lp-existing-profiles">
-          ${authState.profiles.map((p) => `
-            <a class="lp-existing-profile-link" href="${WORKER_BASE}/b/${escAttr(p.slug)}">
-              ${escHtml(p.business_name || p.slug)}
-              <span class="lp-status-badge lp-status-${p.moderation_status}">${p.moderation_status}</span>
-            </a>
-          `).join("")}
+      <div class="bz-au">
+        <div class="lp-auth-card bz-au-card">
+          ${brandMarkHtml()}
+          <div class="lp-welcome-row bz-au-who">${authState.user.avatar ? `<img src="${escAttr(authState.user.avatar)}" alt="" class="lp-welcome-avatar" referrerpolicy="no-referrer">` : ""}<span>Signed in as <b>${escHtml(authState.user.name)}</b></span></div>
+          <h2>Welcome back</h2>
+          <p class="lp-auth-sub bz-au-sub">You have ${n} brand profile${n > 1 ? "s" : ""}. Where would you like to go?</p>
+          <div class="lp-existing-profiles bz-au-list">
+            ${authState.profiles.map((p) => {
+              const [label, tone] = statusLabel(p.moderation_status);
+              return `<div class="bz-au-row">
+                <div class="bz-au-row-t"><strong>${escHtml(p.business_name || p.slug)}</strong><span class="bz-au-tag is-${tone}">${label}</span></div>
+                <div class="bz-au-row-a">
+                  ${ON_BIZIPLEX ? `<a class="bz-au-btn bz-au-btn-primary" href="${WORKER_BASE}/studio/${encodeURIComponent(p.slug)}">Open Studio</a>` : ""}
+                  <a class="bz-au-btn bz-au-btn-ghost" href="${WORKER_BASE}/b/${encodeURIComponent(p.slug)}">View page</a>
+                </div></div>`;
+            }).join("")}
+          </div>
+          <button class="bz-au-btn bz-au-btn-ghost bz-au-wide" id="lp-add-another-btn" type="button">Add another brand profile</button>
+          <button class="bz-au-link" id="bz-au-out" type="button">Sign out</button>
         </div>
-        <button class="lp-btn lp-btn-secondary" id="lp-add-another-btn" style="margin-top:16px;width:100%;">
-          <span>Add another brand profile</span>
-        </button>
-      </div>
-    `;
-    document.getElementById("lp-add-another-btn").addEventListener("click", () => {
-      renderBrandDetailsStep(containerEl, authState);
-    });
+      </div>`;
+    document.getElementById("lp-add-another-btn").addEventListener("click", () => renderBrandDetailsStep(containerEl, authState));
+    document.getElementById("bz-au-out").addEventListener("click", () => logout());
   }
 
   async function renderBrandDetailsStep(containerEl, authState, prefillSlug) {
+    containerEl.innerHTML = `<div class="bz-au"><div class="lp-auth-card bz-au-card">${brandMarkHtml()}${stepsHtml(2)}${loadingBlock("Getting your form ready…")}</div></div>`;
+
     let categories = [];
     try {
       const res = await fetch(`${WORKER_BASE}/api/categories`);
       const data = await res.json();
       categories = data.categories || [];
-    } catch (e) { /* form still works with empty dropdown, shows a message */ }
+    } catch (e) { /* the form still works; the dropdown tells the person */ }
 
-let accountCountries = { countries: [], mine: null };
+    let accountCountries = { countries: [], mine: null };
     try { const cr = await fetch(`${WORKER_BASE}/api/account/countries`, { credentials: "include" }); accountCountries = await cr.json(); } catch (e) { /* the form still works without it */ }
 
     const slugLocked = !!prefillSlug;
     const initialRef = (new URLSearchParams(window.location.search).get("ref") || rememberedReferral() || "").slice(0, 40);
 
     containerEl.innerHTML = `
-      <div class="lp-auth-card">
-        <div class="lp-welcome-row">
-          <img src="${escAttr(authState.user.avatar)}" alt="" class="lp-welcome-avatar">
-          <span>Signed in as <b>${escHtml(authState.user.name)}</b></span>
+      <div class="bz-au">
+        <div class="lp-auth-card bz-au-card">
+          ${brandMarkHtml()}
+          ${stepsHtml(2)}
+          <div class="lp-welcome-row bz-au-who">${authState.user.avatar ? `<img src="${escAttr(authState.user.avatar)}" alt="" class="lp-welcome-avatar" referrerpolicy="no-referrer">` : ""}<span>Signed in as <b>${escHtml(authState.user.name)}</b></span></div>
+          <h2>Tell us about your brand</h2>
+          <p class="lp-auth-sub bz-au-sub">It's free to start. You can change most of this later in your Studio.</p>
+          <form id="lp-brand-form" novalidate>
+            <label class="lp-field-label" for="lp-input-name">Brand name</label>
+            <input type="text" id="lp-input-name" class="lp-field-input bz-au-input" placeholder="e.g. Zion Store" required maxlength="60" autocomplete="organization">
+
+            <label class="lp-field-label" for="lp-input-category">Category</label>
+            <select id="lp-input-category" class="lp-field-input bz-au-input" required>
+              <option value="">${categories.length ? "Choose a category" : "Categories couldn't load, please refresh"}</option>
+              ${categories.map((c) => `<option value="${escAttr(c.slug)}">${escHtml(c.label)}</option>`).join("")}
+            </select>
+
+            <label class="lp-field-label" for="lp-input-slug">Your unique link</label>
+            <div class="lp-slug-input-wrap bz-au-slug">
+              <span class="lp-slug-prefix">${SITE_HOST}/b/</span>
+              <input type="text" id="lp-input-slug" class="lp-field-input lp-slug-input" placeholder="yourbrand" value="${escAttr(prefillSlug || "")}" ${slugLocked ? "readonly" : ""} required maxlength="20" autocapitalize="none" autocomplete="off" spellcheck="false">
+            </div>
+            <p class="lp-slug-status" id="lp-slug-status" aria-live="polite"></p>
+
+            <label class="lp-field-label" for="lp-input-tagline">Short tagline <span class="bz-au-opt">(optional)</span></label>
+            <input type="text" id="lp-input-tagline" class="lp-field-input bz-au-input" placeholder="e.g. Quality goods, honest prices" maxlength="100">
+
+            ${accountCountries.mine ? "" : `<label class="lp-field-label" for="lp-input-country">Your country</label>
+            <select id="lp-input-country" class="lp-field-input bz-au-input" required>
+              <option value="">Choose your country</option>
+              ${(accountCountries.countries || []).map((c) => `<option value="${escAttr(c.code)}">${escHtml(c.name)}</option>`).join("")}
+            </select>
+            <p class="lp-slug-status bz-au-hint">Used for your payouts and your brand's location. It can't be changed later.</p>`}
+
+            <label class="lp-field-label" for="lp-input-ref">Invite code <span class="bz-au-opt">(optional)</span></label>
+            <input type="text" id="lp-input-ref" class="lp-field-input bz-au-input" placeholder="Code from the person who invited you" maxlength="40" value="${escAttr(initialRef)}" autocapitalize="none" autocomplete="off">
+
+            <button type="submit" class="lp-btn lp-btn-primary lp-submit-btn bz-au-btn bz-au-btn-primary bz-au-wide" id="lp-submit-btn" disabled><span>Create my brand profile</span></button>
+            <p class="bz-au-hint bz-au-center">The button turns on when your name, category and link are ready.</p>
+          </form>
         </div>
-        <h2>Tell Us About Your Brand</h2>
-        <form id="lp-brand-form">
-          <label class="lp-field-label">Brand name</label>
-          <input type="text" id="lp-input-name" class="lp-field-input" placeholder="e.g. Zion Store" required maxlength="60">
-
-          <label class="lp-field-label">Category</label>
-          <select id="lp-input-category" class="lp-field-input" required>
-            <option value="">Choose a category</option>
-            ${categories.map((c) => `<option value="${escAttr(c.slug)}">${escHtml(c.label)}</option>`).join("")}
-          </select>
-
-          <label class="lp-field-label">Your unique link</label>
-          <div class="lp-slug-input-wrap">
-            <span class="lp-slug-prefix">${location.hostname.endsWith("biziplex.com") ? "biziplex.com" : "liyogworld.com.ng"}/b/</span>
-            <input type="text" id="lp-input-slug" class="lp-field-input lp-slug-input" placeholder="yourbrand"
-              value="${escAttr(prefillSlug || "")}" ${slugLocked ? "readonly" : ""} required maxlength="20">
-          </div>
-          <p class="lp-slug-status" id="lp-slug-status"></p>
-
-          <label class="lp-field-label">Short tagline (optional)</label>
-          <input type="text" id="lp-input-tagline" class="lp-field-input" placeholder="e.g. Quality goods, honest prices" maxlength="100">
-
-       ${accountCountries.mine ? "" : `<label class="lp-field-label">Your country</label>
-          <select id="lp-input-country" class="lp-field-input" required>
-            <option value="">Choose your country</option>
-            ${(accountCountries.countries || []).map((c) => `<option value="${escAttr(c.code)}">${escHtml(c.name)}</option>`).join("")}
-          </select>
-          <p class="lp-slug-status">This sets your  payouts, and can't be changed later.</p>`}
-          <label class="lp-field-label">Who invited you? (optional)</label>
-          <input type="text" id="lp-input-ref" class="lp-field-input" placeholder="Their referral code" maxlength="40" value="${escAttr(initialRef)}">
-  
- <button type="submit" class="lp-btn lp-btn-primary lp-submit-btn" id="lp-submit-btn" disabled>
-            <span>Create My Brand Profile</span>
-          </button>
-        </form>
-      </div>
-    `;
+      </div>`;
 
     const nameInput = document.getElementById("lp-input-name");
     const slugInput = document.getElementById("lp-input-slug");
@@ -246,21 +286,13 @@ let accountCountries = { countries: [], mine: null };
     const submitBtn = document.getElementById("lp-submit-btn");
     let slugAvailable = false;
     let slugCheckTimer = null;
-    let userEditedSlug = slugLocked; // locked slug counts as "already decided" — never auto-overwritten
+    let userEditedSlug = slugLocked;
 
-    // If we arrived with a specific slug to claim, check its availability
-    // immediately rather than waiting for the user to type anything.
     if (prefillSlug) checkSlugAvailability(prefillSlug);
 
-    // Auto-suggest a slug from the brand name, but stop once the user
-    // starts typing their own — never fight the person's own input.
     nameInput.addEventListener("input", () => {
-      if (!userEditedSlug) {
-        slugInput.value = slugify(nameInput.value);
-        checkSlugAvailability(slugInput.value);
-      }
+      if (!userEditedSlug) { slugInput.value = slugify(nameInput.value); checkSlugAvailability(slugInput.value); }
     });
-
     slugInput.addEventListener("input", () => {
       userEditedSlug = true;
       slugInput.value = slugify(slugInput.value);
@@ -277,15 +309,14 @@ let accountCountries = { countries: [], mine: null };
           const res = await fetch(`${WORKER_BASE}/api/check-slug?slug=${encodeURIComponent(slug)}`);
           const data = await res.json();
           slugAvailable = data.available;
-          if (data.available) {
-            statusEl.textContent = "This link is available";
-            statusEl.className = "lp-slug-status lp-slug-ok";
-          } else {
-            statusEl.textContent = data.reason === "taken" ? "This link is already taken" : "Please choose a different link";
+          if (data.available) { statusEl.textContent = "✓ This link is available"; statusEl.className = "lp-slug-status lp-slug-ok"; }
+          else {
+            statusEl.textContent = data.reason === "taken" ? "This link is already taken. Try another." : data.reason === "invalid_format" ? "Use 3 to 20 letters, numbers or hyphens." : "Please choose a different link.";
             statusEl.className = "lp-slug-status lp-slug-taken";
           }
         } catch (e) {
-          statusEl.textContent = "Couldn't check availability, try again";
+          slugAvailable = false;
+          statusEl.textContent = "Couldn't check the link. Please check your connection.";
           statusEl.className = "lp-slug-status lp-slug-taken";
         }
         updateSubmitState();
@@ -296,16 +327,16 @@ let accountCountries = { countries: [], mine: null };
       const countryEl = document.getElementById("lp-input-country");
       submitBtn.disabled = !(nameInput.value.trim() && document.getElementById("lp-input-category").value && slugAvailable && (!countryEl || countryEl.value));
     }
-[nameInput, document.getElementById("lp-input-category"), document.getElementById("lp-input-country")].filter(Boolean).forEach((el) => {
+    [nameInput, document.getElementById("lp-input-category"), document.getElementById("lp-input-country")].filter(Boolean).forEach((el) => {
       el.addEventListener("input", updateSubmitState);
       el.addEventListener("change", updateSubmitState);
     });
 
     document.getElementById("lp-brand-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (submitBtn.disabled) return;
       submitBtn.disabled = true;
-      submitBtn.innerHTML = "<span>Creating your profile…</span>";
-
+      submitBtn.innerHTML = '<span class="bz-au-spin"></span><span>Creating your profile…</span>';
       try {
         const res = await fetch(`${WORKER_BASE}/api/profiles`, {
           method: "POST",
@@ -322,11 +353,10 @@ let accountCountries = { countries: [], mine: null };
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Something went wrong");
-
         renderSuccessState(containerEl, data.slug, data.moderationStatus);
       } catch (err) {
         submitBtn.disabled = false;
-        submitBtn.innerHTML = "<span>Create My Brand Profile</span>";
+        submitBtn.innerHTML = "<span>Create my brand profile</span>";
         statusEl.textContent = err.message;
         statusEl.className = "lp-slug-status lp-slug-taken";
       }
@@ -335,33 +365,29 @@ let accountCountries = { countries: [], mine: null };
 
   function renderSuccessState(containerEl, slug, moderationStatus) {
     const isApproved = moderationStatus === "approved";
+    const s = encodeURIComponent(slug);
     containerEl.innerHTML = `
-      <div class="lp-auth-card lp-auth-success">
-        <div class="lp-success-icon">
-          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#25D366" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+      <div class="bz-au">
+        <div class="lp-auth-card lp-auth-success bz-au-card">
+          ${brandMarkHtml()}
+          ${stepsHtml(4)}
+          <div class="lp-success-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#25D366" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></div>
+          <h2>${isApproved ? "You're live!" : "Almost there"}</h2>
+          <p class="lp-auth-sub bz-au-sub">${isApproved ? "Your brand profile has been created and is now live." : "Your profile has been created and is being reviewed. This usually takes a few hours."}</p>
+          <p class="bz-au-claim"><span>${SITE_HOST}/b/</span><b>${escHtml(slug)}</b></p>
+          <div class="bz-au-next">
+            <strong>Next steps</strong>
+            <ol><li>Add your logo and cover photo</li><li>Add your WhatsApp number so customers can reach you</li><li>List your first product or service</li></ol>
+          </div>
+          ${ON_BIZIPLEX ? `<a class="bz-au-btn bz-au-btn-primary bz-au-wide" href="${WORKER_BASE}/studio/${s}">Open my Studio</a>` : ""}
+          <a class="${ON_BIZIPLEX ? "bz-au-btn bz-au-btn-ghost" : "bz-au-btn bz-au-btn-primary"} bz-au-wide lp-state-cta" href="${WORKER_BASE}/b/${s}">View my profile</a>
         </div>
-        <h2>${isApproved ? "You're Live!" : "Almost There"}</h2>
-        <p class="lp-auth-sub">
-          ${isApproved
-            ? "Your brand profile has been created and is now live."
-            : "Your profile has been created and is being reviewed. This usually takes a few hours."}
-        </p>
-        <a class="lp-state-cta" href="${WORKER_BASE}/b/${escAttr(slug)}" style="margin-top:8px;">
-          View Your Profile
-        </a>
-      </div>
-    `;
+      </div>`;
   }
 
   function slugify(str) {
-    return str.toLowerCase().trim()
-      .replace(/[^a-z0-9\s-]/g, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .slice(0, 20)
-      .replace(/^-+|-+$/g, "");
+    return str.toLowerCase().trim().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").replace(/-+/g, "-").slice(0, 20).replace(/^-+|-+$/g, "");
   }
-
   function escHtml(str) {
     if (!str) return "";
     const div = document.createElement("div");
@@ -370,6 +396,7 @@ let accountCountries = { countries: [], mine: null };
   }
   function escAttr(str) {
     if (!str) return "";
-    return String(str).replace(/"/g, "&quot;");
+    return String(str).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
   }
 })();
+
