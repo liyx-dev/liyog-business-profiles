@@ -360,15 +360,6 @@
       }).join("");
     }).catch(function () { /* messages are a bonus: never block the Studio */ });
   }
-  function loadTeamHidden(view, c) {
-    var box = $("#it-team", view); if (!box) return;
-    api("GET", "/api/studio/admin-hidden?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) {
-      if (c.stale()) return; var items = d.items || []; if (!items.length) { box.innerHTML = ""; return; }
-      box.innerHTML = '<h2 class="bz-st-h2">Hidden by the BiziPlex team</h2><p class="bz-st-note">Customers cannot see these items. They are still yours: nothing was deleted. You cannot edit, boost or delete them while they are hidden. If you think this is a mistake, please contact BiziPlex support.</p>' + items.map(function (x) {
-        return '<div class="bz-team-row">' + (x.image_url ? '<img class="bz-img" src="' + esc(x.image_url) + '" alt="" loading="lazy" width="56" height="56">' : '<span class="bz-it-ph">' + ic("items", 22) + "</span>") + '<div><strong>' + esc(x.name) + '</strong><small>' + (x.price_display ? esc(x.price_display) + " · " : "") + "Hidden" + (x.admin_hidden_at ? " on " + esc(fmtDate(x.admin_hidden_at)) : "") + "</small>" + (x.admin_reason ? "<small>Reason: " + esc(x.admin_reason) + "</small>" : "") + "</div></div>";
-      }).join("");
-    }).catch(function () { box.innerHTML = ""; });
-  }
   function loadBdg() {
     if (S.bdg && Date.now() - (S.bdgAt || 0) < 300000) return Promise.resolve(S.bdg);
     return api("GET", "/api/studio/badges?profile_id=" + encodeURIComponent(S.p.id)).then(function (d) { S.bdg = d; S.bdgAt = Date.now(); return d; }).catch(function () { return S.bdg || null; });
@@ -443,13 +434,13 @@
         return;
       }
       var all = d.products || [], max = d.maxProducts || 0;
-      var st = { q: "", f: "all", n: 10 };
+      var st = { q: "", f: "all", n: 10 }, team = [];
       var realCount = all.filter(function (x) { return !x.is_draft; }).length, full = max >= 0 && max < 1000000 && realCount >= max;
       view.innerHTML =
         '<section class="bz-st-card bz-it-head"><div class="bz-it-usage"><strong>' + realCount + "</strong> of <strong>" + (max >= 1000000 ? "unlimited" : max) + '</strong> items used' + (max < 1000000 ? '<div class="bz-st-bar"><span style="width:' + Math.min(100, Math.round(realCount / Math.max(1, max) * 100)) + '%"></span></div>' : "") + "</div>" +
         (full ? '<button type="button" class="bz-st-btn bz-st-btn-gold" data-act="upgrade">Upgrade to add more</button>' : '<button type="button" class="bz-st-btn bz-st-btn-primary" data-act="add">' + ic("plus", 18) + "<span>Add item</span></button>") + "</section>" +
         '<div class="bz-it-tools"><label class="bz-st-search">' + ic("search", 18) + '<input id="it-q" type="search" placeholder="Search your items" autocomplete="off" aria-label="Search your items"></label><div class="bz-st-seg" id="it-f" role="tablist"></div></div>' +
-        '<div id="it-list" class="bz-it-list"></div><div id="it-more" class="bz-it-more"></div><div id="it-hidden"></div><div id="it-team"></div>';
+        '<div id="it-list" class="bz-it-list"></div><div id="it-more" class="bz-it-more"></div><div id="it-hidden"></div>';
       var listEl = $("#it-list", view), moreEl = $("#it-more", view), fEl = $("#it-f", view);
       var alertTop = alertHtml(); if (alertTop) view.insertAdjacentHTML("afterbegin", alertTop);
       function match(x) {
@@ -459,9 +450,9 @@
         if (st.q) { var q = st.q.toLowerCase(); if ((x.name || "").toLowerCase().indexOf(q) < 0 && (x.description || "").toLowerCase().indexOf(q) < 0) return false; }
         return true;
       }
-      function counts() { return { all: all.filter(function (x) { return !x.is_draft; }).length, product: all.filter(function (x) { return !x.is_draft && x.kind !== "service"; }).length, service: all.filter(function (x) { return !x.is_draft && x.kind === "service"; }).length, draft: all.filter(function (x) { return x.is_draft; }).length }; }
+      function counts() { return { all: all.filter(function (x) { return !x.is_draft; }).length, product: all.filter(function (x) { return !x.is_draft && x.kind !== "service"; }).length, service: all.filter(function (x) { return !x.is_draft && x.kind === "service"; }).length, draft: all.filter(function (x) { return x.is_draft; }).length, team: team.length }; }
       function chips() {
-        var n = counts(), defs = [["all", "All"], ["product", "Products"], ["service", "Services"]]; if (n.draft) defs.push(["draft", "Drafts"]);
+        var n = counts(), defs = [["all", "All"], ["product", "Products"], ["service", "Services"]]; if (n.draft) defs.push(["draft", "Drafts"]); if (n.team) defs.push(["team", "Hidden by team"]);
         fEl.innerHTML = defs.map(function (d) { return '<button type="button" role="tab" class="bz-st-seg-b' + (st.f === d[0] ? " is-active" : "") + '" data-f="' + d[0] + '">' + d[1] + " <em>" + n[d[0]] + "</em></button>"; }).join("");
       }
       function row(x) {
@@ -471,12 +462,18 @@
           (x.is_draft ? "" : '<a class="bz-st-icon-btn bz-st-icon-sm" href="' + itemPageUrl(x) + '" target="_blank" rel="noopener" aria-label="View on my page">' + ic("ext", 16) + "</a>") +
           '<button type="button" class="bz-st-icon-btn bz-st-icon-sm bz-danger" data-a="del" aria-label="Delete">' + ic("trash", 16) + "</button></div></article>";
       }
+      function matchTeam(x) { if (!st.q) return true; var q = st.q.toLowerCase(); return (x.name || "").toLowerCase().indexOf(q) >= 0 || (x.admin_reason || "").toLowerCase().indexOf(q) >= 0; }
+      function teamRow(x) {
+        var img = x.image_url ? '<img class="bz-img" src="' + esc(x.image_url) + '" alt="" loading="lazy" width="80" height="80">' : '<span class="bz-it-ph">' + ic("items", 26) + "</span>";
+        return '<article class="bz-it bz-it-team" data-id="' + esc(x.id) + '"><span class="bz-it-img">' + img + '</span><div class="bz-it-body"><h3 class="bz-it-name">' + esc(x.name) + '</h3><div class="bz-it-chips"><span class="bz-st-pill">' + (x.kind === "service" ? "Service" : "Product") + '</span><span class="bz-st-pill warn">Hidden by the BiziPlex team</span></div>' +
+          (x.admin_reason ? '<p class="bz-it-reason"><b>Reason:</b> ' + esc(x.admin_reason) + "</p>" : "") + '<p class="bz-st-note">' + (x.admin_hidden_at ? "Hidden on " + esc(fmtDate(x.admin_hidden_at)) + ". " : "") + "Customers can't see it. It is not deleted. You can't edit or boost it while it is hidden.</p></div></article>";
+      }
       function draw() {
         chips();
-        var rows = all.filter(match), shown = rows.slice(0, st.n);
-        listEl.innerHTML = shown.length ? shown.map(row).join("") : '<div class="bz-st-card bz-st-center"><p>' + (st.q || st.f !== "all" ? "Nothing matches that." : "No items yet. Tap <b>Add item</b> to create your first one.") + "</p></div>";
+        var isTeam = st.f === "team", rows = isTeam ? team.filter(matchTeam) : all.filter(match), shown = rows.slice(0, st.n);
+        listEl.innerHTML = shown.length ? shown.map(isTeam ? teamRow : row).join("") : '<div class="bz-st-card bz-st-center"><p>' + (st.q || st.f !== "all" ? "Nothing matches that." : "No items yet. Tap <b>Add item</b> to create your first one.") + "</p></div>";
         moreEl.innerHTML = rows.length > st.n ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" data-more>Show ' + Math.min(10, rows.length - st.n) + " more</button>" : "";
-        paintBoosts(shown.filter(function (x) { return !x.is_draft; }).map(function (x) { return x.id; }));
+        if (!isTeam) paintBoosts(shown.filter(function (x) { return !x.is_draft; }).map(function (x) { return x.id; }));
       }
       function paintBoosts(ids) {
         ids.forEach(function (id) { var b = S.boostMap[id]; var el = $('[data-bid="' + id + '"]', listEl); if (el) { if (b) { el.textContent = "Boosted · " + daysLeft(b.expires_at) + "d left"; el.hidden = false; } else el.hidden = true; } });
@@ -490,7 +487,12 @@
         });
       }
       draw();
-      loadHidden(view, c); loadTeamHidden(view, c);
+      loadHidden(view, c);
+      api("GET", "/api/studio/admin-hidden?profile_id=" + encodeURIComponent(p.id)).then(function (r) {
+        if (c.stale()) return; team = r.items || []; if (!team.length) return;
+        view.insertAdjacentHTML("afterbegin", '<section class="bz-st-alert bz-st-alert-gold"><strong>' + team.length + " item" + (team.length === 1 ? " is" : "s are") + ' hidden by the BiziPlex team</strong><p>Customers can\'t see ' + (team.length === 1 ? "it" : "them") + ' right now. Nothing was deleted.</p><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-ghost" data-f="team">See ' + (team.length === 1 ? "it" : "them") + "</button></section>");
+        draw();
+      }).catch(function () { /* the tab simply doesn't appear */ });
       $("#it-q", view).addEventListener("input", debounce(function (e) { st.q = e.target.value.trim(); st.n = 10; draw(); }, 160));
       function onClick(e) {
         var f = e.target.closest("[data-f]"); if (f) { st.f = f.dataset.f; st.n = 10; draw(); return; }
