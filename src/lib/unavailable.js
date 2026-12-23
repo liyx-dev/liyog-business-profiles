@@ -80,7 +80,7 @@ async function lookup(env, info) {
   ).bind(info.brandSlug.toLowerCase()).all();
   const brand = results[0] || null;
   const live = !!(brand && brand.is_active && brand.moderation_status === "approved" && !brand.suspended_at);
-  const out = { brand, live, state: "page_missing", itemName: null, status: 404 };
+  const out = { brand, live, state: "page_missing", itemName: null, itemId: null, status: 404 };
   if (!brand) { out.state = "brand_missing"; return out; }
   if (!live) { out.state = "brand_unavailable"; return out; }
 
@@ -91,7 +91,7 @@ async function lookup(env, info) {
     ).bind(brand.id, info.ref, info.ref).all();
     const it = pr[0];
     if (!it || it.is_draft) { out.state = info.kind === "video" ? "video_missing" : "item_missing"; return out; }
-    out.itemName = it.name;
+    out.itemName = it.name; out.itemId = it.id;
     if (it.admin_hidden || it.plan_hidden) out.state = "item_hidden";
     else if (!it.is_active) { out.state = "item_deleted"; out.status = 410; }
     else out.state = info.kind === "video" ? "video_missing" : "item_missing";
@@ -147,15 +147,20 @@ export async function renderUnavailable(url, env, ctx, info, S) {
   const nameLine = r.itemName ? `<p class="bz-un-name">“${esc(r.itemName)}”</p>` : (brand && !r.live && r.state !== "brand_missing" ? `<p class="bz-un-name">${esc(brand.business_name)}</p>` : "");
   const suggestions = !S.unavail_enabled ? "" : (r.live ? await brandSuggestions(env, brand, info, S) : otherBrandsSlots(brand, S));
 
+  // Round 12A: "Want to hear when it's back?" and the Circle button (live brands only; the buttons come from follow-ui.js)
+  const watchable = r.live && r.itemId && (r.state === "item_hidden" || r.state === "item_deleted");
+  const followHtml = r.live && brand ? `<div class="bz-fl-slot" style="flex-direction:column;margin:16px 0 0"><p class="bz-un-lead" style="margin:0 0 6px">${watchable ? "Want to hear when it's back?" : `Want to hear when ${esc(brand.business_name)} adds new items?`}</p><div data-follow-brand="${esc(brand.id)}" data-follow-name="${esc(brand.business_name)}" data-follow-variant="full" data-follow-surface="unavailable"></div>${watchable ? `<div data-watch-product="${esc(r.itemId)}" data-watch-kind="back" data-follow-offer="${esc(brand.id)}"></div>` : ""}</div>` : "";
+
   const bodyHtml = `${CSS}<div class="bz-un lp-root-wide"><div class="bz-un-card" role="status">
     <div class="bz-un-ic">${ICON}</div><h1>${esc(copy[0])}</h1><p class="bz-un-lead">${esc(copy[1])}</p>${nameLine}
     <div class="bz-un-actions">${actions}</div>
+    ${followHtml}
     ${showOwnerHint ? `<p class="bz-un-own">Are you the owner? <a href="/studio">Open your Studio</a> to see what happened.</p>` : ""}
   </div>${suggestions}</div>`;
 
   const html = buildSitePageHtml(url, {
     title: `${copy[0]} | BiziPlex`, description: copy[1], canonicalPath: url.pathname, noindex: true, bodyHtml,
-    extraHead: `<link rel="stylesheet" href="${url.origin}/product-pages.css"><link rel="stylesheet" href="${url.origin}/shop.css">`,
+    extraHead: `<link rel="stylesheet" href="${url.origin}/product-pages.css"><link rel="stylesheet" href="${url.origin}/shop.css"><link rel="stylesheet" href="${url.origin}/follow.css">`,
     scripts: ["/brands.js", "/sponsored-ui.js"]
   });
   return new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", "x-robots-tag": "noindex" } });
@@ -181,4 +186,3 @@ export async function renderBrandUnavailable(url, env, ctx, slug) {
     return await renderUnavailable(url, env, ctx, { kind: "brand", brandSlug: slug, ref: "" }, S);
   } catch (e) { console.error("Brand unavailable page failed:", e); return null; }
 }
-
