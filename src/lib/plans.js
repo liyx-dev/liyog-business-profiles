@@ -18,7 +18,11 @@ export const DEFAULT_LIMITS = Object.freeze({
   catalogue_collections_strip: 5,
   catalogue_videos_strip: 5,
   catalogue_services_strip: 6,
-  max_items_per_collection: 25
+  max_items_per_collection: 25,
+  followers_cap: 50,
+  followers_notifiable: 0,
+  follower_list_mode: 0,
+  follower_list_n: 0
 });
 
 const TTL_MS = 60 * 1000;
@@ -107,4 +111,3 @@ export function publicEntitlements(limits) {
 export function limitImages(images, maxImages) {
   return maxImages < 0 || !Array.isArray(images) ? images : images.slice(0, Math.max(1, maxImages));
 }
-
