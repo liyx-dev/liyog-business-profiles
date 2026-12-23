@@ -46,3 +46,16 @@
 .bz-badges-card .bz-bdg.is-compact .bz-bdg-ic { width: 20px; height: 20px; }
 .bz-badges-card .bz-bdg.is-compact .bz-bdg-ic svg { width: 12px; height: 12px; }
 
+/* Round 12A fix: the Elite (and every plan) badge on cards.
+   Cause found: the big Elite glow (20px blur + 2px halo) and its bigger size were still applying on a 26px card badge, so it looked smudged and scattered.
+   Now every card badge is the same crisp 28px circle in one tidy row; the plan badge comes first; Elite gets a clean gold ring instead of a blurry glow. */
+.bz-badges-card { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-height: 30px; padding: 1px 0; overflow: visible; }
+.bz-badges-card .bz-bdg.is-compact { flex: 0 0 auto; width: 28px; height: 28px; padding: 0; border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.22); overflow: hidden; }
+.bz-badges-card .bz-bdg.is-compact .bz-bdg-ic { width: 28px; height: 28px; background: transparent; box-shadow: none; }
+.bz-badges-card .bz-bdg.is-compact .bz-bdg-ic svg { width: 15px; height: 15px; }
+.bz-badges-card .bz-bdg[data-bdg^="plan_"] { order: -1; }
+.bz-badges-card .bz-bdg[data-bdg="plan_elite"].is-compact { width: 30px; height: 30px; box-shadow: 0 0 0 2px #FFD54A, 0 2px 6px rgba(0,0,0,.28); }
+.bz-badges-card .bz-bdg[data-bdg="plan_elite"].is-compact .bz-bdg-ic { width: 30px; height: 30px; }
+.bz-badges-card .bz-bdg[data-bdg="plan_elite"].is-compact .bz-bdg-ic svg { width: 17px; height: 17px; }
+.bz-badges-card .bz-bdg.is-glow::after { display: none; }
+
