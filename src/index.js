@@ -53,6 +53,10 @@ import { getProfileLimits, publicEntitlements } from "./lib/plans.js";
 import { getBadgeDefs, badgesFromProfile, badgeChipsHtml, maybeRefreshBadges, routeBadgesApi } from "./lib/badges.js";
 import BADGES_CSS from "./assets/badges-css.txt";
 import { smartNotFound, renderBrandUnavailable } from "./lib/unavailable.js";
+import FOLLOW_UI_JS from "./assets/follow-ui.txt";
+import FOLLOW_CSS from "./assets/follow-css.txt";
+import { routeFollowApi, runFollowNightly } from "./lib/follow.js";
+import { routeStewardApi, runJob, runStewardCleanup } from "./lib/steward.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
 
@@ -241,7 +245,9 @@ if (url.pathname === "/site.css") {
 
 if (url.pathname === "/shop.css") return new Response(SHOP_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
 if (url.pathname === "/badges.css") return new Response(BADGES_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
-    if (url.pathname === "/shop-ui.js") return new Response(SHOP_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
+   if (url.pathname === "/follow.css") return new Response(FOLLOW_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
+if (url.pathname === "/follow-ui.js") return new Response(FOLLOW_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
+ if (url.pathname === "/shop-ui.js") return new Response(SHOP_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
     if (url.pathname === "/studio-ui.js") return new Response(STUDIO_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
 
 if (url.pathname === "/studio.css") return new Response(STUDIO_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
@@ -958,6 +964,8 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
 { const boardResponse = await routeBoardApi(request, env, ctx, url); if (boardResponse) return boardResponse; }
 { const brandAdminResponse = await routeBrandAdminApi(request, env, ctx, url); if (brandAdminResponse) return brandAdminResponse; }
 { const badgesResponse = await routeBadgesApi(request, env, ctx, url); if (badgesResponse) return badgesResponse; }
+{ const followResponse = await routeFollowApi(request, env, ctx, url); if (followResponse) return followResponse; }
+{ const stewardResponse = await routeStewardApi(request, env, ctx, url); if (stewardResponse) return stewardResponse; }
     // -----------------------------------------------------------------
     // Product engagement — views, likes, star ratings (preset-text,
     // no free-text reviews), shares, reports, LiyX AI summaries.
@@ -1633,15 +1641,17 @@ try {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(cleanupOldLogs(env));
-    ctx.waitUntil(reviews.runScheduledArchive(env));
-    ctx.waitUntil(reviews.runScheduledInsights(env)); // LiyX AI — regenerates insights for profiles with 3+ new reviews since last generation
-    ctx.waitUntil(productsEngagement.runScheduledProductInsights(env)); // LiyX AI — same rule, per product
-    ctx.waitUntil(productsEngagement.runScheduledCatalogueInsights(env)); // LiyX AI — catalogue-wide, ~monthly or signal-threshold
-ctx.waitUntil(runShopMaintenance(env)); // exchange rates + YouTube health checks
-ctx.waitUntil(runPlanNightly(env)); // ends expired trials/plans, charges due renewals
-ctx.waitUntil(runPartnerNightly(env));
-ctx.waitUntil(runRound11Nightly(env));
+    ctx.waitUntil(runJob(env, "logs_cleanup", () => cleanupOldLogs(env)));
+    ctx.waitUntil(runJob(env, "reviews_archive", () => reviews.runScheduledArchive(env)));
+    ctx.waitUntil(runJob(env, "review_insights", () => reviews.runScheduledInsights(env)));
+    ctx.waitUntil(runJob(env, "product_insights", () => productsEngagement.runScheduledProductInsights(env)));
+    ctx.waitUntil(runJob(env, "catalogue_insights", () => productsEngagement.runScheduledCatalogueInsights(env)));
+    ctx.waitUntil(runJob(env, "shop_maintenance", () => runShopMaintenance(env)));
+    ctx.waitUntil(runJob(env, "plan_nightly", () => runPlanNightly(env)));
+    ctx.waitUntil(runJob(env, "partner_nightly", () => runPartnerNightly(env)));
+    ctx.waitUntil(runJob(env, "round11_nightly", () => runRound11Nightly(env)));
+    ctx.waitUntil(runJob(env, "follow_nightly", () => runFollowNightly(env)));
+    ctx.waitUntil(runJob(env, "steward_cleanup", () => runStewardCleanup(env)));
   }
 };
 
@@ -1736,3 +1746,4 @@ function extractR2KeyFromUrl(url) {
   const match = url.match(/\/api\/image\/(.+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
+
