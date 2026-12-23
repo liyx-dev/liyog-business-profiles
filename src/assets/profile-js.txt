@@ -35,6 +35,9 @@ const SITE_NAME = IS_NEW_SITE ? "BiziPlex" : "Liyog World";
     init();
   }
 wireBadgeSheet();
+loadFollowAssets();
+
+
 
   // 2026-08-14: fetch-with-timeout wrapper. Previously every fetch in
   // init() had no timeout at all — on a genuinely slow (not outright
@@ -44,7 +47,20 @@ wireBadgeSheet();
   // timer wins, we throw the same way a network failure would, so it
   // flows into the exact same catch/showErrorScreen path already in
   // place below — one error path, not two.
-  function fetchWithTimeout(url, options, timeoutMs = 12000) {
+
+  // Round 12A: the Circle button and its look load on every BiziPlex page that loads this file.
+  function loadFollowAssets() {
+    if (!IS_NEW_SITE || document.getElementById("bz-follow-js")) return;
+    const l = document.createElement("link"); l.rel = "stylesheet"; l.href = `${WORKER_BASE}/follow.css`; document.head.appendChild(l);
+    const s = document.createElement("script"); s.id = "bz-follow-js"; s.async = true; s.src = `${WORKER_BASE}/follow-ui.js`; document.head.appendChild(s);
+  }
+  function mountFollowWhenReady(p, isOwner, n) {
+    n = n || 0;
+    if (window.LiyogFollow) return window.LiyogFollow.mountBrand(p, isOwner);
+    if (n < 40) setTimeout(() => mountFollowWhenReady(p, isOwner, n + 1), 150);
+  }
+
+function fetchWithTimeout(url, options, timeoutMs = 12000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
@@ -114,6 +130,7 @@ if (data.status === "suspended") { showSuspendedScreen(); return; }
     if (verified && p.moderation_status === "approved" && p.is_verified) verified.hidden = false;
 
 bindBadges(p);
+mountFollowWhenReady(p, isOwner);
     const editBtn = document.getElementById("lp-edit-toggle");
     if (editBtn && isOwner) {
       editBtn.hidden = false;
@@ -362,6 +379,7 @@ function bindBadges(p) {
         if (!res.ok) throw new Error(data.error || "Couldn't send your inquiry");
 
         statusEl.textContent = "Sent! The brand will be in touch soon.";
+if (window.LiyogFollow) window.LiyogFollow.nudge(p, "inquiry");
         statusEl.className = "lp-edit-form-status lp-edit-success";
         submitBtn.innerHTML = "<span>Sent</span>";
         setTimeout(() => closeSheet(overlay), 1500);
@@ -2426,6 +2444,8 @@ function wireProductCardActions(container, p) {
       const productName = btn.dataset.productName;
       const text = `Hi ${p.business_name}, I'm interested in "${productName}" — is it available?`;
       window.open(`https://wa.me/${cleanPhoneForLink(p.whatsapp_number)}?text=${encodeURIComponent(text)}`, "_blank");
+if (window.LiyogFollow) window.LiyogFollow.nudge(p, "whatsapp");
+
     });
   });
   container.querySelectorAll("[data-action='call']").forEach((btn) => {
@@ -2575,6 +2595,7 @@ async function handleProductLikeClick(btn, productId, p) {
     const span = btn.querySelector("span");
     if (span) span.textContent = formatCompactNumber(eng.stats?.like_count ?? 0);
     btn.classList.toggle("lp-engbar-like-active", !!data.liked);
+if (data.liked && window.LiyogFollow) window.LiyogFollow.nudge(p, "like");
   } catch (err) {
     // Revert optimistic UI on failure.
     btn.classList.toggle("lp-engbar-like-active", wasActive);
@@ -2805,6 +2826,7 @@ async function openProductRatingSheet(prod, p) {
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "Couldn't submit rating");
           showToast("Thanks for rating!", "success");
+if (window.LiyogFollow) window.LiyogFollow.nudge(p, "rating");
           closeSheet(overlay);
         } catch (err) {
           showToast(err.message || "Something went wrong. Please try again.", "error");
