@@ -667,6 +667,7 @@ if (ent.maxCollections >= 0) collections.splice(ent.maxCollections);   // only t
         <h1 class="lp-shop-hero-title">${view === "products" ? "Products &amp; Services" : viewLabel}</h1>
         ${profile.tagline || view === "products" ? `<p class="lp-shop-hero-subtitle bz-tagline">${escapeHtmlAttr(profile.tagline || `Everything ${profile.business_name} offers, all in one place.`)}</p>` : ""}
        ${brandBadges ? `<div class="bz-badges bz-badges-page">${brandBadges}</div>` : ""} 
+<div class="bz-fl-slot"><div data-follow-brand="${escapeHtmlAttr(profile.id)}" data-follow-name="${escapeHtmlAttr(profile.business_name)}" data-follow-variant="full" data-follow-surface="catalogue"></div></div>
 <div class="lp-shop-hero-actions">
           <button type="button" class="lp-product-page-share-btn" id="lp-shop-page-share">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="10.6" x2="15.4" y2="6.4"/><line x1="8.6" y1="13.4" x2="15.4" y2="17.6"/></svg>
@@ -997,6 +998,8 @@ const gallery = images.length ? limitImages(images, entP.maxImages) : (product.i
 
 ${brandBadges ? `<div class="bz-badges bz-badges-seller">${brandBadges}</div>` : ""}
 
+<div class="bz-fl-slot"><div data-follow-brand="${escapeHtmlAttr(profile.id)}" data-follow-name="${escapeHtmlAttr(profile.business_name)}" data-follow-variant="full" data-follow-surface="product_page"></div>${product.price_minor ? `<div data-watch-product="${escapeHtmlAttr(product.id)}" data-watch-kind="drop" data-follow-offer="${escapeHtmlAttr(profile.id)}"></div>` : ""}</div>
+
       <div class="bz-safe" role="note">${IC.shield}<p><strong>Stay safe.</strong> ${siteNameFor(url)} doesn't control chats or payments that happen outside the platform. Meet in safe places and never pay for something you haven't confirmed.</p></div>
 
       <div class="lp-product-page-actions">
@@ -1109,10 +1112,12 @@ function crumbsFor(url, brandSlug, brandName, lastLabel, midLabel, midHref) {
     <span class="bz-crumb bz-crumb-now" aria-current="page">${escapeHtmlAttr(lastLabel)}</span></nav>`;
 }
 
-function brandRowHtml(profile) {
+function brandRowHtml(profile) { return brandRowCore(profile) + `<div class="bz-fl-slot"><div data-follow-brand="${escapeHtmlAttr(profile.id)}" data-follow-name="${escapeHtmlAttr(profile.business_name)}" data-follow-variant="full" data-follow-surface="collection"></div></div>`; }
+function brandRowCore(profile) {
   return `<a class="bz-seller" href="/b/${escapeHtmlAttr(profile.slug)}">
     ${profile.logo_url ? `<img src="${escapeHtmlAttr(profile.logo_url)}" alt="" width="44" height="44" loading="lazy">` : `<span class="bz-seller-logo"></span>`}
-    <span class="bz-seller-text"><strong>${escapeHtmlAttr(profile.business_name)}</strong><small>${escapeHtmlAttr([profile.store_city, profile.store_country].filter(Boolean).join(", ") || "View the full brand profile")}</small></span>
+    
+<span class="bz-seller-text"><strong>${escapeHtmlAttr(profile.business_name)}</strong><small>${escapeHtmlAttr([profile.store_city, profile.store_country].filter(Boolean).join(", ") || "View the full brand profile")}</small></span>
     <span class="bz-seller-go">View Profile<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M9 18l6-6-6-6"/></svg></span></a>`;
 }
 
