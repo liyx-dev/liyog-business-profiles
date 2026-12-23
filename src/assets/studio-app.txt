@@ -131,6 +131,7 @@
     { id: "boost", label: "Boost", icon: "boost", badge: function () { return S.stats && S.stats.activeBoosts ? S.stats.activeBoosts : null; } },
     { id: "profile", label: "Edit profile", icon: "edit" },
     { id: "inquiries", label: "Inquiries", icon: "chat", badge: function () { return S.stats && S.stats.inquiries ? S.stats.inquiries : null; } },
+    { id: "circle", label: "My Circle", icon: "users", badge: function () { var c = S.stats && S.stats.circle; return c ? c.total || null : null; } },
     { id: "earn", label: "Earn", icon: "gift" },
     { id: "badges", label: "Badges", icon: "medal" },
     { id: "plan", label: "Plan", icon: "plan" }
@@ -393,6 +394,7 @@
       { id: "boost", label: "Boost", sub: st.activeBoosts ? st.activeBoosts + " running now" : "Get seen by more people", icon: "boost", c: "gold" },
       { id: "profile", label: "Edit profile", sub: "Logo, cover, gallery, contact", icon: "edit", c: "indigo" },
       { id: "inquiries", label: "Inquiries", sub: st.inquiries ? st.inquiries + " message" + (st.inquiries === 1 ? "" : "s") : "Messages from visitors", icon: "chat", c: "teal" },
+      { id: "circle", label: "My Circle", sub: st.circle && st.circle.total ? st.circle.total + " " + (st.circle.total === 1 ? "person" : "people") : "People who follow you", icon: "users", c: "teal" },
       { id: "earn", label: "Earn", sub: "BiziPartner", icon: "gift", c: "pink" },
       { id: "plan", label: "Plan", sub: planName() + " plan", icon: "plan", c: "purple" }
     ];
@@ -887,6 +889,43 @@
       html += '<p class="bz-st-note" style="text-align:center">Badges update within ' + (d.refreshHours || 24) + " hours of a change. Plan changes show straight away.</p>";
       view.innerHTML = html;
     });
+  };
+
+  /* ---- My Circle (Round 12A) ---- */
+  PAGES.circle = function (view, c) {
+    var pid = S.p.id;
+    return api("GET", "/api/circle/overview?profile_id=" + encodeURIComponent(pid)).then(function (d) {
+      if (c.stale()) return;
+      var n = d.counts, q = d.quota, g = d.growth, L = d.list, w = d.watch, word = d.texts.countLabel || "in the Circle", html = "";
+      html += '<section class="bz-st-card bz-ci-hero"><span class="bz-st-pill green">My Circle</span><div class="bz-ci-big">' + compact(n.total) + '</div><p class="bz-ci-sub">' + esc(word) + '</p>' +
+        '<div class="bz-ci-stats"><div class="bz-ci-stat"><strong>' + compact(n.active) + '</strong><span>You can reach</span></div><div class="bz-ci-stat"><strong>' + compact(n.waiting) + '</strong><span>Waiting</span></div><div class="bz-ci-stat"><strong>+' + compact(g.last7) + '</strong><span>This week</span></div></div>' +
+        (q.cap >= 0 ? '<div class="bz-ci-quota"><div class="bz-st-progress-top"><strong>Your ' + esc(q.planLabel) + ' plan can reach ' + compact(q.cap) + ' people</strong><span>' + compact(n.active) + " / " + compact(q.cap) + '</span></div><div class="bz-ci-bar"><span style="width:' + Math.min(100, Math.round(n.active / Math.max(1, q.cap) * 100)) + '%"></span></div></div>' : '<p class="bz-st-note" style="margin:12px 0 0">Your plan has no limit on how many people you can reach.</p>') +
+        (n.waiting > 0 ? '<div class="bz-ci-wait">+' + compact(n.waiting) + ' ' + (n.waiting === 1 ? "person is" : "people are") + ' waiting to hear from you. Upgrade to reach them. They are counted and kept, and they become reachable the moment your plan allows.<div style="margin-top:10px"><button type="button" class="bz-st-btn bz-st-btn-sm bz-st-btn-gold" data-act="upgrade">Upgrade my plan</button></div></div>' : "") +
+        '<div class="bz-st-row" style="margin-top:14px;justify-content:center"><button type="button" class="bz-st-btn bz-st-btn-primary" data-act="share-page">' + ic("share", 18) + '<span>Invite people to join</span></button></div></section>';
+      var days = {}; g.days.forEach(function (x) { days[x.d] = x.n; });
+      var bars = [], mx = 1, i, dt, k;
+      for (i = 29; i >= 0; i--) { dt = new Date(Date.now() - i * 86400000); k = dt.toISOString().slice(0, 10); bars.push(days[k] || 0); mx = Math.max(mx, days[k] || 0); }
+      html += '<section class="bz-st-card"><h3 class="bz-st-h3">New people, last 30 days</h3><div class="bz-ci-chart" role="img" aria-label="New people per day">' + bars.map(function (v) { return '<i title="' + v + '" style="height:' + Math.max(4, Math.round(v / mx * 100)) + '%"></i>'; }).join("") + '</div><p class="bz-st-note" style="margin:0">' + compact(g.last30) + (g.last30 === 1 ? " person joined" : " people joined") + " in the last 30 days.</p></section>";
+      html += '<section class="bz-st-card"><h3 class="bz-st-h3">Your people</h3><div id="ci-people">' + peopleHtml(L.people, L.mode) + "</div>" +
+        (L.mode === "masked" ? '<p class="bz-st-note">For their privacy, names are shortened and pictures can\'t be opened.</p>' : "") +
+        (L.hasMore ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ci-more" data-next="' + L.people.length + '" style="width:100%">Show more</button>' : "") + "</section>";
+      if (w.total > 0) html += '<section class="bz-st-card"><h3 class="bz-st-h3">Asked to hear when it\'s back</h3><p class="bz-st-note">People who tapped "tell me" on an item. These are people ready to buy.</p>' + w.top.map(function (x) { return '<div class="bz-ci-want"><span>' + esc(x.name) + (x.available ? "" : '<span class="bz-ci-tag">not showing</span>') + "</span><b>" + x.n + (x.n === 1 ? " person" : " people") + "</b></div>"; }).join("") + "</section>";
+      html += '<section class="bz-st-card"><h3 class="bz-st-h3">Messaging your Circle</h3><p class="bz-st-note" style="margin:0">' + (q.notifiable ? "Your plan includes messages to your people. Sending is arriving in the next update, so you can tell them about new items." : "Messages to your people come with a paid plan. Until then, everyone who joins is counted and kept for you.") + "</p></section>";
+      view.innerHTML = html;
+      var more = view.querySelector("#ci-more");
+      if (more) more.addEventListener("click", function () {
+        more.disabled = true;
+        api("GET", "/api/circle/list?profile_id=" + encodeURIComponent(pid) + "&offset=" + more.getAttribute("data-next")).then(function (r) {
+          $("#ci-people").insertAdjacentHTML("beforeend", peopleHtml(r.people, L.mode));
+          if (r.next == null) more.remove(); else { more.setAttribute("data-next", r.next); more.disabled = false; }
+        }).catch(function () { more.disabled = false; toast("Couldn't load more. Please try again.", "error"); });
+      });
+    });
+    function peopleHtml(list, mode) {
+      if (mode === "off") return '<p class="bz-st-note" style="margin:0">The people list is switched off. Your numbers above are always shown.</p>';
+      if (!list.length) return '<p class="bz-st-note" style="margin:0">No one has joined yet. Share your page link and invite your customers.</p>';
+      return list.map(function (p) { return '<div class="bz-ci-person">' + (p.avatar ? '<img class="bz-ci-av" src="' + esc(p.avatar) + '" alt="" width="38" height="38" referrerpolicy="no-referrer" draggable="false" loading="lazy">' : '<span class="bz-ci-av"></span>') + "<div><strong>" + esc(p.name) + "</strong><small>Joined " + esc(String(p.since).slice(0, 10)) + "</small></div></div>"; }).join("");
+    }
   };
 
   /* ---- Plan ---- */
