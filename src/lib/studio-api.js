@@ -77,7 +77,8 @@ async function overview(request, env, url) {
   try { out.planStatus = await getPlanStatus(env, profile); } catch (e) { out.planStatus = null; }   // null = the new plan tables aren't there yet
 
   out.profile = profile;
-  out.stats = stats;
+  try { const { results: fc } = await env.DB.prepare("SELECT active_count, waiting_count FROM profile_follow_stats WHERE profile_id = ?").bind(profile.id).all(); const a = fc[0] ? Number(fc[0].active_count) || 0 : 0, w = fc[0] ? Number(fc[0].waiting_count) || 0 : 0; stats.circle = { active: a, waiting: w, total: a + w }; } catch (e) { /* tables not created yet */ }
+out.stats = stats;
   return J(out);
 }
 
@@ -128,3 +129,4 @@ export async function routeStudioApi(request, env, ctx, url) {
   }
   return null;
 }
+
