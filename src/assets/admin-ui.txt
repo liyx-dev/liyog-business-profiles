@@ -51,10 +51,10 @@
   }
 
   function draw() {
-    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["badges", "Badges"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
+    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["badges", "Badges"], ["health", "System health"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
     root.innerHTML = '<h1>Admin</h1><p class="sub">Plans, payments, countries and prices. Changes save as you go.</p><div class="tabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (t[0] === TAB ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="dot">' + t[2] + "</span>" : "") + "</button>"; }).join("") + '</div><div id="pane"></div>';
     $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; draw(); }); });
-    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, badges: badges, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
+    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, badges: badges, health: health, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
   }
   function planOptions(withNone, sel) { return (withNone ? '<option value="">none</option>' : "") + CFG.plans.map(function (p) { return '<option value="' + p.plan_id + '"' + (p.plan_id === sel ? " selected" : "") + ">" + esc(p.label) + (p.legacy_tier_id ? "" : " (no tier link)") + "</option>"; }).join(""); }
 
@@ -370,6 +370,26 @@
   }
 
   /* ---- Activity (everything you did with money) ---- */
+  /* ---- System health (Round 12A): the Steward's job ledger ---- */
+  function health(pane) {
+    pane.innerHTML = '<p class="sub">Is everything running? Every nightly job reports here by itself. A job that stops reporting turns red.</p><div id="hl"><p class="sub">Loading…</p></div>';
+    var COL = { ok: ["#E6F4EA", "#0B7A3B", "Running"], warn: ["#FFF4D6", "#8A6D00", "Ran, with warnings"], late: ["#FDE7E5", "#B3261E", "Late"], failed: ["#FDE7E5", "#B3261E", "Failed"], never: ["#EEE", "#666", "Not run yet"] };
+    function pill(s) { var c = COL[s] || COL.never; return '<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-weight:800;font-size:12px;background:' + c[0] + ";color:" + c[1] + '">' + c[2] + "</span>"; }
+    function paint(d) {
+      if (!d.ready) { $("#hl").innerHTML = '<div class="card">' + esc(d.note || "Not ready yet.") + "</div>"; return; }
+      var t = d.totals || {}, head = d.overall === "attention" ? '<div class="card" style="border:2px solid #D93025"><b style="color:#B3261E">Something needs a look.</b><div class="hint">At least one job failed or has not run when it should. Details below.</div></div>' : d.overall === "new" ? '<div class="card"><b>Waiting for the first night.</b><div class="hint">Jobs start reporting after the next scheduled run.</div></div>' : '<div class="card" style="border:2px solid #0B7A3B"><b style="color:#0B7A3B">All good.</b><div class="hint">Every job ran when it should.</div></div>';
+      var rows = d.jobs.map(function (j) { return '<div class="item"><b>' + esc(j.label) + "</b> " + pill(j.state) + "<small>" + (j.lastRun ? "last run " + fdate(j.lastRun) + " (" + (j.ageHours == null ? "" : j.ageHours + "h ago") + ") · " + (j.ms == null ? "" : j.ms + " ms · ") + j.processed + " done" + (j.errors ? " · " + j.errors + " error(s)" : "") : "never ran") + (j.failures2d ? " · failed " + j.failures2d + "× in 2 days" : "") + (j.note ? " · " + esc(j.note) : "") + "</small></div>"; }).join("");
+      var ev = (d.events || []).map(function (e) { return '<div class="item"><b>' + esc(e.job.replace(/_/g, " ")) + "</b> " + pill(e.status === "failed" ? "failed" : "warn") + "<small>" + fdate(e.finished_at) + (e.note ? " · " + esc(e.note) : "") + "</small></div>"; }).join("");
+      $("#hl").innerHTML = head +
+        '<div class="card"><b>Circles right now</b><div class="hint">' + (t.brandsWithCircle || 0) + " brands have people · " + (t.reachable || 0) + " reachable · " + (t.waiting || 0) + " waiting (over a plan's limit) · " + (t.watches || 0) + ' "tell me when it\'s back" requests · ' + (t.deletedItems || 0) + " deleted items kept · " + (t.ledgerRows || 0) + ' history lines</div><div class="row" style="margin-top:8px"><button class="btn" id="hl-r1">Re-check follower numbers now</button><button class="btn" id="hl-r2" style="background:#555">Run clean-up now</button></div></div>' +
+        '<h3 style="margin:14px 0 6px">Jobs</h3>' + rows + (ev ? '<h3 style="margin:14px 0 6px">Warnings and events</h3>' + ev : "");
+      $("#hl-r1").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/run-job", { job: "follow_nightly" }), "Done.", load); });
+      $("#hl-r2").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/run-job", { job: "steward_cleanup" }), "Done.", load); });
+    }
+    function load() { api("GET", "/api/admin/health").then(paint).catch(function (e) { $("#hl").innerHTML = '<div class="card">' + esc(e.message || "Couldn't load.") + "</div>"; }); }
+    load();
+  }
+
   function activity(pane) {
     pane.innerHTML = '<p class="sub">A record of every money action taken on this page.</p><div class="card"><b>Tidy old history</b><div class="hint">Removes finished, balance-neutral history older than the months you set in Settings, "Clean-up" (a copy is saved first). Nothing that changes anyone\'s balance is ever touched. It also runs by itself each night once you set the months.</div><div class="row" style="margin-top:10px"><button class="btn ghost" id="cl1">Preview what would go</button><button class="btn red" id="cl2">Clean up now</button></div><div class="hint" id="clr"></div></div><div class="card" id="au">Loading…</div>';
     function clean(dry, btn) { act(btn, api("POST", "/api/admin/cleanup", { dry: dry }), dry ? "Preview ready." : "Done.", function (d) { $("#clr").textContent = (dry ? "Would remove: " : "Removed: ") + d.entries + " earnings rows, " + d.payouts + " old cash-outs, " + d.payments + " failed payments, " + d.audit + " log lines."; }); }
@@ -379,4 +399,3 @@
 
   if (secret) load(); else login();
 })();
-
