@@ -1,0 +1,203 @@
+/* =====================================================================
+   BIZIPLEX — follow-ui.js  (Round 12A)  window.LiyogFollow
+   The Circle button, "Tell me when it's back", and the gentle "want to hear from {brand}?" question.
+   Loaded by brands.js on every public page. Any element with data-follow-brand becomes a button, so a page only has to print:
+     <div data-follow-brand="PROFILE_ID" data-follow-name="Brand name" data-follow-variant="full|compact|plus|count"></div>
+   Many buttons on one page cost ONE request. Words come from the admin settings (Admin > Settings > Circle).
+   ===================================================================== */
+(function () {
+  "use strict";
+  if (window.LiyogFollow) return;
+  var BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location.origin : "https://www.liyogworld.com.ng";
+  var cfg = null, cfgPromise = null, signedIn = false, hidePublic = false, following = {}, counts = {}, names = {};
+  var pending = {}, timer = null, nudgedThisVisit = 0;
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function compact(n) { n = Number(n) || 0; if (n < 1000) return String(n); if (n < 1e6) return (n / 1000).toFixed(n % 1000 >= 100 ? 1 : 0).replace(/\.0$/, "") + "k"; return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "m"; }
+  function toast(msg, type, opt) {
+    var U = window.LiyogProductUI;
+    if (U && U.showToast) return U.showToast(msg, type || "success", opt || {});
+    var t = document.createElement("div"); t.className = "bz-fl-toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3500);
+  }
+  function post(path, body) {
+    return fetch(BASE + path, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d._status = r.status; return d; }); });
+  }
+  function getConfig() {
+    if (cfg) return Promise.resolve(cfg);
+    if (cfgPromise) return cfgPromise;
+    try { var c = JSON.parse(sessionStorage.getItem("bz_fl_cfg") || "null"); if (c && Date.now() - c.t < 300000) { cfg = c.d; return Promise.resolve(cfg); } } catch (e) {}
+    cfgPromise = fetch(BASE + "/api/follow/config").then(function (r) { return r.json(); }).then(function (d) { cfg = d; try { sessionStorage.setItem("bz_fl_cfg", JSON.stringify({ t: Date.now(), d: d })); } catch (e) {} return d; }).catch(function () { cfg = { enabled: false }; return cfg; });
+    return cfgPromise;
+  }
+  function icon(kind) {
+    if (kind === "plus") return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+    if (kind === "ok") return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+    if (kind === "bell") return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
+    return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>';
+  }
+
+  /* ---------- drawing a button ---------- */
+  function paint(el) {
+    var id = el.getAttribute("data-follow-brand"), v = el.getAttribute("data-follow-variant") || "full", on = !!following[id], n = counts[id] || 0;
+    var count = '<span class="bz-fl-count">' + compact(n) + " " + esc(cfg.countLabel) + "</span>";
+    var html;
+    if (v === "count") html = n > 0 ? '<span class="bz-fl-count bz-fl-count-solo">' + icon("circle") + compact(n) + " " + esc(cfg.countLabel) + "</span>" : "";
+    else if (v === "plus") html = '<button type="button" class="bz-fl-plus' + (on ? " is-on" : "") + '" data-fl="toggle" aria-label="' + esc(on ? cfg.joined : cfg.join) + '" aria-pressed="' + on + '" title="' + esc(on ? cfg.joined : cfg.join) + '">' + icon(on ? "ok" : "plus") + "</button>";
+    else html = '<button type="button" class="bz-fl-btn' + (v === "compact" ? " is-compact" : "") + (on ? " is-on" : "") + '" data-fl="toggle" aria-pressed="' + on + '">' + icon(on ? "ok" : "circle") + "<span>" + esc(on ? cfg.joined : cfg.join) + "</span></button>" + (v === "full" && n > 0 ? count : "");
+    el.innerHTML = html; el.classList.add("bz-fl-root"); el.setAttribute("data-follow-ready", "1");
+  }
+  function repaintAll(id) { [].forEach.call(document.querySelectorAll('[data-follow-brand="' + id + '"]'), paint); }
+
+  /* ---------- one request for every button on the page ---------- */
+  function flush() {
+    timer = null;
+    var ids = Object.keys(pending); if (!ids.length) return; var batch = pending; pending = {};
+    post("/api/follow/states", { ids: ids }).then(function (d) {
+      if (!d || !d.ok) { ids.forEach(function (id) { counts[id] = counts[id] || 0; }); }
+      else { signedIn = !!d.signedIn; hidePublic = !!d.hidePublic; (d.following || []).forEach(function (id) { following[id] = true; }); Object.keys(d.counts || {}).forEach(function (id) { counts[id] = d.counts[id]; }); }
+      ids.forEach(function (id) { repaintAll(id); });
+    }).catch(function () { ids.forEach(repaintAll); });
+  }
+  function hydrate(root) {
+    getConfig().then(function () {
+      if (!cfg.enabled) return;
+      [].forEach.call((root || document).querySelectorAll("[data-follow-brand]:not([data-follow-ready])"), function (el) {
+        var id = el.getAttribute("data-follow-brand"); el.setAttribute("data-follow-ready", "0"); names[id] = el.getAttribute("data-follow-name") || names[id] || "";
+        if (id in counts) { paint(el); return; }
+        pending[id] = 1; if (!timer) timer = setTimeout(flush, 30);
+      });
+      [].forEach.call((root || document).querySelectorAll("[data-watch-product]:not([data-watch-ready])"), paintWatch);
+    });
+  }
+
+  /* ---------- sign-in (the same secure Google sign-in) ---------- */
+  function loadAuth() {
+    return new Promise(function (resolve, reject) {
+      if (!document.querySelector('link[href*="auth-ui.css"]')) { var l = document.createElement("link"); l.rel = "stylesheet"; l.href = BASE + "/auth-ui.css"; document.head.appendChild(l); }
+      if (window.LiyogAuth) return resolve();
+      var s = document.createElement("script"); s.src = BASE + "/auth-ui.js"; s.onload = resolve; s.onerror = function () { reject(new Error("load")); }; document.head.appendChild(s);
+    }).then(function () { return window.LiyogAuth.init(); });
+  }
+  function host() { return document.querySelector(".lp-root") || document.body; }
+  var sheetEl = null;
+  function closeSheet() { if (sheetEl) { sheetEl.remove(); sheetEl = null; document.body.style.overflow = ""; } }
+  function openSheet(inner, label) {
+    closeSheet();
+    sheetEl = document.createElement("div"); sheetEl.className = "bz-fl-sheet"; sheetEl.setAttribute("role", "dialog"); sheetEl.setAttribute("aria-modal", "true"); sheetEl.setAttribute("aria-label", label || "Circle");
+    sheetEl.innerHTML = '<div class="bz-fl-card"><button type="button" class="bz-fl-x" aria-label="Close">✕</button>' + inner + "</div>";
+    host().appendChild(sheetEl); document.body.style.overflow = "hidden";
+    sheetEl.addEventListener("click", function (e) { if (e.target === sheetEl || e.target.closest(".bz-fl-x")) closeSheet(); });
+    document.addEventListener("keydown", function esc2(e) { if (e.key === "Escape") { closeSheet(); document.removeEventListener("keydown", esc2); } });
+    return sheetEl;
+  }
+  function askSignIn(why, then) {
+    var s = openSheet('<div class="bz-fl-ic">' + icon("circle") + "</div><h3>" + esc(why) + '</h3><p class="bz-fl-sub">Sign in with Google. It takes a few seconds and you don\'t need a brand.</p><div id="bz-fl-signin" class="bz-fl-signin"><p class="bz-fl-sub">Loading secure sign-in…</p></div>', "Sign in");
+    loadAuth().then(function () {
+      var slot = s.querySelector("#bz-fl-signin"); if (!slot) return; slot.innerHTML = "";
+      window.LiyogAuth.renderSignInButton(slot, function () { signedIn = true; closeSheet(); then(); });
+    }).catch(function () { var slot = s.querySelector("#bz-fl-signin"); if (slot) slot.innerHTML = '<p class="bz-fl-sub">Sign-in couldn\'t load. Please check your connection and try again.</p>'; });
+  }
+
+  /* ---------- join / leave ---------- */
+  function join(id, surface) {
+    following[id] = true; counts[id] = (counts[id] || 0) + 1; repaintAll(id);
+    return post("/api/follow", { profile_id: id, surface: surface || "" }).then(function (d) {
+      if (d && d.ok) { if (typeof d.count === "number") counts[id] = d.count; repaintAll(id); return true; }
+      following[id] = false; counts[id] = Math.max(0, (counts[id] || 1) - 1); repaintAll(id);
+      if (d && d.signedOut) { signedIn = false; askSignIn("Sign in to join " + (names[id] || "this brand"), function () { join(id, surface); }); return false; }
+      toast((d && d.error) || "Couldn't join. Please try again.", "error"); return false;
+    }).catch(function () { following[id] = false; counts[id] = Math.max(0, (counts[id] || 1) - 1); repaintAll(id); toast("You seem to be offline. Please try again.", "error"); return false; });
+  }
+  function leave(id) {
+    following[id] = false; counts[id] = Math.max(0, (counts[id] || 1) - 1); repaintAll(id);
+    return post("/api/follow/leave", { profile_id: id }).then(function (d) { if (d && d.ok && typeof d.count === "number") { counts[id] = d.count; repaintAll(id); } });
+  }
+  function manage(id) {
+    var nm = names[id] || "this brand";
+    var s = openSheet('<div class="bz-fl-ic is-on">' + icon("ok") + "</div><h3>" + esc(cfg.joined) + ": " + esc(nm) + '</h3><p class="bz-fl-sub">You\'ll be among the first to hear about new items.</p>' +
+      '<label class="bz-fl-row"><input type="checkbox" id="bz-fl-priv"' + (hidePublic ? " checked" : "") + '><span>Keep me private on lists<small>The brand still counts you, but your name and picture are never shown.</small></span></label>' +
+      '<button type="button" class="bz-fl-leave" id="bz-fl-leave">Leave this ' + esc(String(cfg.member || "").toLowerCase().indexOf("circle") > -1 ? "Circle" : "list") + "</button>", "Manage");
+    s.querySelector("#bz-fl-priv").addEventListener("change", function (e) { hidePublic = e.target.checked; post("/api/follow/prefs", { hide_public: hidePublic }); });
+    s.querySelector("#bz-fl-leave").addEventListener("click", function () { closeSheet(); leave(id); });
+  }
+  function onToggle(el) {
+    var id = el.getAttribute("data-follow-brand"), surface = el.getAttribute("data-follow-surface") || el.getAttribute("data-follow-variant") || "";
+    if (following[id]) return manage(id);
+    if (!signedIn) return askSignIn("Join " + (names[id] || "this brand") + "'s Circle", function () { join(id, surface).then(function (ok) { if (ok) toast("You're in " + (names[id] || "the") + " Circle", "success"); }); });
+    join(id, surface).then(function (ok) { if (ok) toast("You joined " + (names[id] || "the") + " Circle", "success"); });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-fl='toggle']"); if (b) { e.preventDefault(); e.stopPropagation(); var root = b.closest("[data-follow-brand]"); if (root) onToggle(root); return; }
+    var w = e.target.closest && e.target.closest("[data-fl='watch']"); if (w) { e.preventDefault(); e.stopPropagation(); onWatch(w.closest("[data-watch-product]")); }
+  }, true);
+
+  /* ---------- "tell me when it's back" ---------- */
+  var watching = {};
+  function paintWatch(el) {
+    if (!cfg || !cfg.watch) { el.setAttribute("data-watch-ready", "1"); return; }
+    var pid = el.getAttribute("data-watch-product"), kind = el.getAttribute("data-watch-kind") || "back", key = pid + ":" + kind;
+    if (el.getAttribute("data-watch-ready") !== "1") {
+      el.setAttribute("data-watch-ready", "1");
+      fetch(BASE + "/api/watch/state?product_id=" + encodeURIComponent(pid), { credentials: "include" }).then(function (r) { return r.json(); }).then(function (d) { if (d && d.ok) { signedIn = signedIn || !!d.signedIn; watching[pid + ":back"] = !!d.back; watching[pid + ":drop"] = !!d.drop; drawWatch(el); } }).catch(function () {});
+    }
+    drawWatch(el);
+  }
+  function drawWatch(el) {
+    var pid = el.getAttribute("data-watch-product"), kind = el.getAttribute("data-watch-kind") || "back", on = !!watching[pid + ":" + kind];
+    el.innerHTML = '<button type="button" class="bz-fl-watch' + (on ? " is-on" : "") + '" data-fl="watch" aria-pressed="' + on + '">' + icon(on ? "ok" : "bell") + "<span>" + esc(on ? cfg.backDone : (kind === "drop" ? cfg.dropText : cfg.backText)) + "</span></button>";
+  }
+  function onWatch(el) {
+    if (!el) return; var pid = el.getAttribute("data-watch-product"), kind = el.getAttribute("data-watch-kind") || "back", key = pid + ":" + kind;
+    var run = function () {
+      var was = !!watching[key]; watching[key] = !was; drawWatch(el);
+      post(was ? "/api/watch/cancel" : "/api/watch", { product_id: pid, kind: kind }).then(function (d) {
+        if (!d || !d.ok) { watching[key] = was; drawWatch(el); if (d && d.signedOut) return askSignIn("Sign in so we can tell you", run); toast((d && d.error) || "Couldn't save that. Please try again.", "error"); return; }
+        var bid = el.getAttribute("data-follow-offer");
+        if (!was && bid && !following[bid]) offerJoin(bid);
+      }).catch(function () { watching[key] = was; drawWatch(el); });
+    };
+    if (!signedIn) return askSignIn(kind === "drop" ? "Sign in to hear about price drops" : "Sign in so we can tell you when it's back", run);
+    run();
+  }
+  function offerJoin(id) {
+    toast("Saved. Also hear about new items from " + (names[id] || "this brand") + "?", "success", { duration: 6500, actionLabel: cfg.join, actionOnClick: function () { join(id, "watch"); } });
+  }
+
+  /* ---------- the gentle question (after a like, rating, WhatsApp tap or inquiry) ---------- */
+  function nudge(profile, reason) {
+    if (!profile || !profile.id) return;
+    getConfig().then(function () {
+      if (!cfg.enabled || !cfg.nudgeOn || nudgedThisVisit >= cfg.nudgePerSession) return;
+      var id = profile.id; if (following[id]) return;
+      try { var last = Number(localStorage.getItem("bz_fl_n_" + id) || 0); if (last && Date.now() - last < cfg.nudgeDays * 86400000) return; } catch (e) {}
+      var go = function () {
+        if (following[id]) return; nudgedThisVisit++; try { localStorage.setItem("bz_fl_n_" + id, String(Date.now())); } catch (e) {}
+        names[id] = profile.business_name || names[id];
+        setTimeout(function () { if (following[id]) return; toast(String(cfg.nudgeText || "").replace(/\{brand\}/g, profile.business_name || "this brand"), "success", { duration: 7000, actionLabel: cfg.join, actionOnClick: function () { onToggle({ getAttribute: function (k) { return { "data-follow-brand": id, "data-follow-surface": "nudge_" + (reason || "") }[k]; } }); } }); }, 2200);
+      };
+      if (id in counts) return go();
+      post("/api/follow/states", { ids: [id] }).then(function (d) { if (d && d.ok) { signedIn = !!d.signedIn; (d.following || []).forEach(function (x) { following[x] = true; }); counts[id] = (d.counts || {})[id] || 0; } go(); }).catch(function () {});
+    });
+  }
+
+  /* ---------- the brand page: button beside the name and badges ---------- */
+  function mountBrand(p, isOwner) {
+    var anchor = document.getElementById("lp-badges") || document.getElementById("lp-category-badge");
+    if (!anchor || document.getElementById("bz-fl-brand")) return;
+    var d = document.createElement("div"); d.id = "bz-fl-brand"; d.className = "bz-fl-brandrow";
+    d.setAttribute("data-follow-brand", p.id); d.setAttribute("data-follow-name", p.business_name || ""); d.setAttribute("data-follow-variant", isOwner ? "count" : "full"); d.setAttribute("data-follow-surface", "brand_page");
+    anchor.insertAdjacentElement("afterend", d); hydrate(d);
+  }
+
+  // new buttons that pages draw later (cards, strips, sheets) are picked up by themselves
+  if (window.MutationObserver) {
+    var t2 = null;
+    new MutationObserver(function () { if (t2) return; t2 = setTimeout(function () { t2 = null; if (cfg && cfg.enabled) hydrate(document); }, 120); }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+  function boot() { hydrate(document); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
+
+  window.LiyogFollow = { hydrate: hydrate, mountBrand: mountBrand, nudge: nudge, join: join, getConfig: getConfig };
+})();
+
