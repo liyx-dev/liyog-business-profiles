@@ -42,8 +42,15 @@ export async function routeAdminApi(request, env, ctx, url) {
     if (m === "GET" && p === "/api/admin/plans-config") {
       const S = await getSettings(env, { fresh: true });
       const raw = {}, keys = Object.keys(SETTING_DEFS);
-      const { results: sr } = await env.DB.prepare(`SELECT key, value FROM app_settings WHERE key IN (${keys.map(() => "?").join(",")})`).bind(...keys).all();
-      for (const r of sr) raw[r.key] = r.value;
+      // Chunk IN (...) queries to stay safely under Cloudflare D1's bound-variable limit.
+      const CHUNK = 80;
+      for (let i = 0; i < keys.length; i += CHUNK) {
+        const batch = keys.slice(i, i + CHUNK);
+        const { results: sr } = await env.DB.prepare(
+          `SELECT key, value FROM app_settings WHERE key IN (${batch.map(() => "?").join(",")})`
+        ).bind(...batch).all();
+        for (const r of sr) raw[r.key] = r.value;
+      }
       const settings = keys.map((k) => ({ key: k, ...SETTING_DEFS[k], value: raw[k] != null && raw[k] !== "" ? raw[k] : SETTING_DEFS[k].def, parsed: S[k] }));
       const { results: plans } = await env.DB.prepare("SELECT plan_id, label, rank, legacy_tier_id, is_active FROM plans ORDER BY rank ASC").all();
       const { results: limits } = await env.DB.prepare("SELECT plan_id, limit_key, value FROM plan_limits ORDER BY plan_id, limit_key").all();
@@ -263,4 +270,3 @@ export function adminShellHtml(url) {
 <style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#F2F5F3;color:#0F1419}@media(prefers-color-scheme:dark){body{background:#0D1114;color:#E8ECEF}}</style></head>
 <body><div id="bz-admin"><p style="padding:24px">Loading…</p></div><script src="${o}/admin-ui.js"></script></body></html>`;
 }
-
