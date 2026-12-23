@@ -102,6 +102,32 @@ export const SETTING_DEFS = {
   board_enabled:        { def: "1", type: "bool", group: "Studio Board", label: "Show the 'For you' board in every Studio" },
   board_quote_mode:     { def: "admin", type: "choice", options: ["off", "admin", "ai"], group: "Studio Board", label: "Quote of the day: off, written by you (Admin > Board), or written by the AI each day" },
   board_max_cards:      { def: "3", type: "int", min: 1, max: 8, group: "Studio Board", label: "How many tips show on the Studio home page" },
+  follow_enabled:       { def: "1", type: "bool", group: "Circle (followers)", label: "People can join a brand's Circle (switch off to pause joining everywhere)" },
+  follow_text_join:     { def: "Join the Circle", type: "text", max: 30, group: "Circle (followers)", label: "Button words: join (change these to rename the whole feature, for example Follow or Kin)" },
+  follow_text_joined:   { def: "In the Circle", type: "text", max: 30, group: "Circle (followers)", label: "Button words: already joined" },
+  follow_text_count:    { def: "in the Circle", type: "text", max: 30, group: "Circle (followers)", label: "Words after the number (1.2k in the Circle)" },
+  follow_text_member:   { def: "Circle member", type: "text", max: 30, group: "Circle (followers)", label: "What one person is called" },
+  follow_text_nudge:    { def: "Want to hear when {brand} adds new items?", type: "text", max: 90, group: "Circle (followers)", label: "Gentle question after a like, rating or contact ({brand} = the brand's name)" },
+  follow_list_mode:     { def: "masked", type: "choice", options: ["off", "masked", "full"], group: "Circle (followers)", label: "What a brand owner sees of the people list: off, masked (J*** O. and an unclickable picture) or full names. A plan can override this on Plans & limits (follower_list_mode)" },
+  follow_list_n:        { def: "10", type: "int", min: 0, max: 500, group: "Circle (followers)", label: "How many people a brand sees on the list (a plan can raise it: follower_list_n)" },
+  follow_public_count:  { def: "total", type: "choice", options: ["total", "active"], group: "Circle (followers)", label: "The public number: everyone who joined (total), or only the ones the plan lets the brand reach (active)" },
+  follow_nudge_enabled: { def: "1", type: "bool", group: "Circle (followers)", label: "Ask people gently to join after a like, rating, WhatsApp tap or inquiry" },
+  follow_nudge_days:    { def: "14", type: "int", min: 1, max: 365, group: "Circle (followers)", label: "Do not ask again for the same brand for this many days" },
+  follow_nudge_per_session:{ def: "2", type: "int", min: 0, max: 10, group: "Circle (followers)", label: "Most gentle questions one visitor sees in one visit" },
+  follow_rate_user_hour:{ def: "30", type: "int", min: 1, max: 500, group: "Circle (followers)", label: "Joins and leaves one person can do per hour (stops abuse)" },
+  follow_rate_device_hour:{ def: "40", type: "int", min: 1, max: 1000, group: "Circle (followers)", label: "Joins and leaves one device can do per hour" },
+  follow_max_per_user:  { def: "500", type: "int", min: 1, max: 5000, group: "Circle (followers)", label: "Most Circles one person can be in" },
+  follow_burst_per_min: { def: "120", type: "int", min: 5, max: 5000, group: "Circle (followers)", label: "Most new people one brand can get per minute on one server (slows down floods)" },
+  watch_enabled:        { def: "1", type: "bool", group: "Circle (followers)", label: "\"Tell me when it's back\" is switched on" },
+  watch_max_per_user:   { def: "100", type: "int", min: 1, max: 1000, group: "Circle (followers)", label: "Most items one person can watch at once" },
+  watch_text_back:      { def: "Tell me when it's back", type: "text", max: 40, group: "Circle (followers)", label: "Button words: tell me when it's back" },
+  watch_text_back_done: { def: "We'll let you know", type: "text", max: 40, group: "Circle (followers)", label: "Button words after tapping it" },
+  watch_text_drop:      { def: "Tell me if the price drops", type: "text", max: 40, group: "Circle (followers)", label: "Button words: price drop" },
+  steward_ledger_days:  { def: "30", type: "int", min: 3, max: 365, group: "Steward (keeps things running)", label: "Days the job history is kept (health page)" },
+  steward_recount_per_run:{ def: "40", type: "int", min: 1, max: 500, group: "Steward (keeps things running)", label: "Brands whose follower numbers are re-checked each night (the oldest check first)" },
+  steward_recount_row_budget:{ def: "150000", type: "int", min: 1000, max: 5000000, group: "Steward (keeps things running)", label: "Most rows the nightly follower check may read (it stops early and continues tomorrow). Keeps the free plan safe" },
+  steward_burst_hourly: { def: "300", type: "int", min: 5, max: 100000, group: "Steward (keeps things running)", label: "Warn on the health page when one brand gets this many new people in one hour" },
+  deleted_scrub_days:   { def: "30", type: "int", min: 0, max: 3650, group: "Clean-up", label: "Days after an item is deleted before its photos are removed from storage (0 = never). The item's name and link stay, so old links still show the friendly 'removed' page" },
   legacy_ends_at:       { def: "", type: "date", group: "Old one-time plans", label: "End date for old one-time plans (empty = they keep them for good)" }
 };
 
@@ -273,6 +299,7 @@ export async function applyPlanChange(env, profileId, opts = {}) {
   if (!eff) return null;
   const vis = await enforceVisibility(env, profileId);
   if (eff.changed) { try { const b = await import("./badges.js"); await b.refreshBadges(env, profileId); } catch (e) { console.error("Badge refresh failed (non-fatal):", e); } }
+  if (eff.changed) { try { const f = await import("./follow.js"); await f.rebalanceFollowers(env, profileId); } catch (e) { console.error("Follower rebalance failed (non-fatal):", e); } }
   return { ...eff, ...vis };
 }
 
