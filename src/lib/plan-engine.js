@@ -116,10 +116,10 @@ export const SETTING_DEFS = {
   follow_nudge_per_session:{ def: "2", type: "int", min: 0, max: 10, group: "Circle (followers)", label: "Most gentle questions one visitor sees in one visit" },
   follow_rate_user_hour:{ def: "30", type: "int", min: 1, max: 500, group: "Circle (followers)", label: "Joins and leaves one person can do per hour (stops abuse)" },
   follow_rate_device_hour:{ def: "40", type: "int", min: 1, max: 1000, group: "Circle (followers)", label: "Joins and leaves one device can do per hour" },
-  follow_max_per_user:  { def: "500", type: "int", min: 1, max: 5000, group: "Circle (followers)", label: "Most Circles one person can be in" },
+  follow_max_per_user:  { def: "0", type: "int", min: 0, max: 100000, group: "Circle (followers)", label: "Most Circles one person can be in (0 = no limit at all)" },
   follow_burst_per_min: { def: "120", type: "int", min: 5, max: 5000, group: "Circle (followers)", label: "Most new people one brand can get per minute on one server (slows down floods)" },
   watch_enabled:        { def: "1", type: "bool", group: "Circle (followers)", label: "\"Tell me when it's back\" is switched on" },
-  watch_max_per_user:   { def: "100", type: "int", min: 1, max: 1000, group: "Circle (followers)", label: "Most items one person can watch at once" },
+  watch_max_per_user:   { def: "0", type: "int", min: 0, max: 100000, group: "Circle (followers)", label: "Most items one person can watch at once (0 = no limit)" },
   watch_text_back:      { def: "Tell me when it's back", type: "text", max: 40, group: "Circle (followers)", label: "Button words: tell me when it's back" },
   watch_text_back_done: { def: "We'll let you know", type: "text", max: 40, group: "Circle (followers)", label: "Button words after tapping it" },
   watch_text_drop:      { def: "Tell me if the price drops", type: "text", max: 40, group: "Circle (followers)", label: "Button words: price drop" },
@@ -128,6 +128,36 @@ export const SETTING_DEFS = {
   steward_recount_row_budget:{ def: "150000", type: "int", min: 1000, max: 5000000, group: "Steward (keeps things running)", label: "Most rows the nightly follower check may read (it stops early and continues tomorrow). Keeps the free plan safe" },
   steward_burst_hourly: { def: "300", type: "int", min: 5, max: 100000, group: "Steward (keeps things running)", label: "Warn on the health page when one brand gets this many new people in one hour" },
   deleted_scrub_days:   { def: "30", type: "int", min: 0, max: 3650, group: "Clean-up", label: "Days after an item is deleted before its photos are removed from storage (0 = never). The item's name and link stay, so old links still show the friendly 'removed' page" },
+  notify_enabled:       { def: "1", type: "bool", group: "Alerts & messages", label: "Alerts are switched on (master switch: off stops every push, Telegram and email; the in-app feed keeps working)" },
+  notify_push_enabled:  { def: "1", type: "bool", group: "Alerts & messages", label: "Phone alerts (web push) switched on" },
+  notify_telegram_enabled:{ def: "1", type: "bool", group: "Alerts & messages", label: "Telegram alerts switched on" },
+  notify_email_enabled: { def: "1", type: "bool", group: "Alerts & messages", label: "Email alerts switched on" },
+  notify_email_provider:{ def: "none", type: "choice", options: ["none", "cloudflare", "resend"], group: "Alerts & messages", label: "Where emails are sent from: none, cloudflare (Email Service binding; any recipient needs Workers Paid) or resend (needs the RESEND_API_KEY secret)" },
+  notify_email_from:    { def: "BiziPlex <hello@biziplex.com>", type: "text", max: 100, group: "Alerts & messages", label: "Emails come from (must be an address on a domain you have verified with your email provider)" },
+  notify_email_binding: { def: "EMAIL", type: "text", max: 30, group: "Alerts & messages", label: "Name of the Cloudflare email binding (only for the cloudflare provider)" },
+  notify_telegram_bot:  { def: "", type: "text", max: 60, group: "Alerts & messages", label: "Your Telegram bot's name without the @ (made with @BotFather; the TELEGRAM_BOT_TOKEN secret must also be added)" },
+  notify_vapid_subject: { def: "mailto:admin@biziplex.com", type: "text", max: 120, group: "Alerts & messages", label: "Contact address sent with phone alerts (a mailto: address or your https site)" },
+  notify_sends_per_run: { def: "20", type: "int", min: 1, max: 2000, group: "Alerts & messages", label: "Most alerts sent in one run. A run happens every few minutes. Workers Free: keep 20 or less. After you move to Workers Paid you can raise it to hundreds" },
+  notify_budget_per_run:{ def: "40", type: "int", min: 10, max: 900, group: "Alerts & messages", label: "Most database and network calls one run may make. Workers Free allows 50 per run (so keep 40). Workers Paid allows 1000 (so you can use 800)" },
+  notify_lease_secs:    { def: "90", type: "int", min: 20, max: 900, group: "Alerts & messages", label: "Seconds one run owns a sending job (stops two runs sending the same thing)" },
+  notify_retry_max:     { def: "3", type: "int", min: 0, max: 10, group: "Alerts & messages", label: "Tries before a failed alert is given up on" },
+  notify_retry_minutes: { def: "15", type: "int", min: 1, max: 1440, group: "Alerts & messages", label: "Minutes to wait before trying a failed alert again" },
+  notify_daily_cap_user:{ def: "3", type: "int", min: 0, max: 50, group: "Alerts & messages", label: "Most promotional alerts one person gets per day from ALL brands together (0 = no limit). Payment and account messages ignore this" },
+  notify_quiet_from:    { def: "21", type: "int", min: 0, max: 23, group: "Alerts & messages", label: "Quiet hours start (hour of the person's own day, 0 to 23). New people start with this" },
+  notify_quiet_to:      { def: "7", type: "int", min: 0, max: 23, group: "Alerts & messages", label: "Quiet hours end (hour of the person's own day). New people start with this" },
+  notify_announce_items:{ def: "1", type: "bool", group: "Alerts & messages", label: "Tell a brand's Circle when it adds a new item (each brand can turn this off for itself)" },
+  notify_brand_event_daily:{ def: "5", type: "int", min: 1, max: 100, group: "Alerts & messages", label: "Most new-item announcements one brand can make per day" },
+  notify_feed_days:     { def: "30", type: "int", min: 3, max: 365, group: "Alerts & messages", label: "Days the feed shows (older updates drop off)" },
+  notify_feed_keep_per_brand:{ def: "20", type: "int", min: 5, max: 200, group: "Alerts & messages", label: "Most feed updates kept per brand (the oldest are cleaned up each night)" },
+  notify_feed_brands:   { def: "150", type: "int", min: 10, max: 1000, group: "Alerts & messages", label: "Most brands one person's feed is built from (keeps the feed fast)" },
+  notify_digest_enabled:{ def: "1", type: "bool", group: "Alerts & messages", label: "Send a \"what you missed\" summary to people who have been away" },
+  notify_digest_after_days:{ def: "3", type: "int", min: 1, max: 60, group: "Alerts & messages", label: "A person counts as away after this many days without opening their feed" },
+  notify_digest_every_days:{ def: "7", type: "int", min: 1, max: 60, group: "Alerts & messages", label: "Send that summary at most this often" },
+  notify_digest_per_run:{ def: "10", type: "int", min: 1, max: 500, group: "Alerts & messages", label: "Summaries prepared in one night's run" },
+  notify_breaker_fails: { def: "8", type: "int", min: 2, max: 100, group: "Alerts & messages", label: "A channel that fails this many times in a row is paused for a while, and others are used instead" },
+  notify_breaker_minutes:{ def: "30", type: "int", min: 1, max: 1440, group: "Alerts & messages", label: "Minutes a failing channel stays paused" },
+  notify_inbox_days:    { def: "90", type: "int", min: 7, max: 730, group: "Alerts & messages", label: "Days personal messages (payments, plan, earnings) stay in a person's inbox" },
+  notify_failed_keep_days:{ def: "14", type: "int", min: 1, max: 180, group: "Alerts & messages", label: "Days failed-alert records are kept on the admin page" },
   legacy_ends_at:       { def: "", type: "date", group: "Old one-time plans", label: "End date for old one-time plans (empty = they keep them for good)" }
 };
 
@@ -148,9 +178,14 @@ export function parseSetting(key, raw) {
 export async function getSettings(env, { fresh = false } = {}) {
   if (!fresh && settingsCache.v && Date.now() - settingsCache.at < 45000) return settingsCache.v;
   const keys = Object.keys(SETTING_DEFS), raw = {};
+  // D1 allows only ~100 bound values in one query, and this list now has more than that. Read in chunks (a short list per query).
   try {
-    const { results } = await env.DB.prepare(`SELECT key, value FROM app_settings WHERE key IN (${keys.map(() => "?").join(",")})`).bind(...keys).all();
-    for (const r of results) raw[r.key] = r.value;
+    const CHUNK = 80;
+    for (let i = 0; i < keys.length; i += CHUNK) {
+      const part = keys.slice(i, i + CHUNK);
+      const { results } = await env.DB.prepare(`SELECT key, value FROM app_settings WHERE key IN (${part.map(() => "?").join(",")})`).bind(...part).all();
+      for (const r of results) raw[r.key] = r.value;
+    }
   } catch (e) { /* defaults */ }
   const out = {};
   for (const k of keys) out[k] = parseSetting(k, raw[k]);
@@ -432,3 +467,4 @@ export async function runPlanMaintenance(env, { now = Date.now(), limit = 60 } =
   } catch (e) { /* tables may not exist yet */ }
   return out;
 }
+
