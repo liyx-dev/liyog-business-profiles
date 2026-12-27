@@ -51,10 +51,10 @@
   }
 
   function draw() {
-    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["badges", "Badges"], ["health", "System health"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
+    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["badges", "Badges"], ["messages", "Messages"], ["health", "System health"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
     root.innerHTML = '<h1>Admin</h1><p class="sub">Plans, payments, countries and prices. Changes save as you go.</p><div class="tabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (t[0] === TAB ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="dot">' + t[2] + "</span>" : "") + "</button>"; }).join("") + '</div><div id="pane"></div>';
     $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; draw(); }); });
-    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, badges: badges, health: health, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
+    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, badges: badges, health: health, messages: messages, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
   }
   function planOptions(withNone, sel) { return (withNone ? '<option value="">none</option>' : "") + CFG.plans.map(function (p) { return '<option value="' + p.plan_id + '"' + (p.plan_id === sel ? " selected" : "") + ">" + esc(p.label) + (p.legacy_tier_id ? "" : " (no tier link)") + "</option>"; }).join(""); }
 
@@ -370,24 +370,118 @@
   }
 
   /* ---- Activity (everything you did with money) ---- */
-  /* ---- System health (Round 12A): the Steward's job ledger ---- */
+  /* ---- System health (Round 12A, made clearer in 12B): the Steward's job ledger ---- */
   function health(pane) {
-    pane.innerHTML = '<p class="sub">Is everything running? Every nightly job reports here by itself. A job that stops reporting turns red.</p><div id="hl"><p class="sub">Loading…</p></div>';
+    pane.innerHTML = '<div class="card"><b>What is this page?</b><div class="hint">BiziPlex does housework by itself: counting followers, sending alerts, renewing plans, cleaning old data. Each piece of housework is called a <b>job</b>. Every job writes one line here when it finishes. If a job stops writing, it turns red, so you find out before your customers do.</div>' +
+      '<div class="hint" style="margin-top:8px"><b style="color:#0B7A3B">Running</b> = finished on time. <b style="color:#8A6D00">Ran, with warnings</b> = finished, but something small went wrong. <b style="color:#B3261E">Late or Failed</b> = needs a look. <b>Not run yet</b> = its time has not come since you installed this (night jobs run around 3:00 to 3:30 at night UTC, which is 4:00 to 4:30 in Nigeria; the alerts job runs every 5 minutes). You do not have to wait: press <b>Run now</b> on any job to test it straight away.</div></div><div id="hl"><p class="sub">Loading…</p></div>';
     var COL = { ok: ["#E6F4EA", "#0B7A3B", "Running"], warn: ["#FFF4D6", "#8A6D00", "Ran, with warnings"], late: ["#FDE7E5", "#B3261E", "Late"], failed: ["#FDE7E5", "#B3261E", "Failed"], never: ["#EEE", "#666", "Not run yet"] };
     function pill(s) { var c = COL[s] || COL.never; return '<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-weight:800;font-size:12px;background:' + c[0] + ";color:" + c[1] + '">' + c[2] + "</span>"; }
     function paint(d) {
       if (!d.ready) { $("#hl").innerHTML = '<div class="card">' + esc(d.note || "Not ready yet.") + "</div>"; return; }
-      var t = d.totals || {}, head = d.overall === "attention" ? '<div class="card" style="border:2px solid #D93025"><b style="color:#B3261E">Something needs a look.</b><div class="hint">At least one job failed or has not run when it should. Details below.</div></div>' : d.overall === "new" ? '<div class="card"><b>Waiting for the first night.</b><div class="hint">Jobs start reporting after the next scheduled run.</div></div>' : '<div class="card" style="border:2px solid #0B7A3B"><b style="color:#0B7A3B">All good.</b><div class="hint">Every job ran when it should.</div></div>';
-      var rows = d.jobs.map(function (j) { return '<div class="item"><b>' + esc(j.label) + "</b> " + pill(j.state) + "<small>" + (j.lastRun ? "last run " + fdate(j.lastRun) + " (" + (j.ageHours == null ? "" : j.ageHours + "h ago") + ") · " + (j.ms == null ? "" : j.ms + " ms · ") + j.processed + " done" + (j.errors ? " · " + j.errors + " error(s)" : "") : "never ran") + (j.failures2d ? " · failed " + j.failures2d + "× in 2 days" : "") + (j.note ? " · " + esc(j.note) : "") + "</small></div>"; }).join("");
-      var ev = (d.events || []).map(function (e) { return '<div class="item"><b>' + esc(e.job.replace(/_/g, " ")) + "</b> " + pill(e.status === "failed" ? "failed" : "warn") + "<small>" + fdate(e.finished_at) + (e.note ? " · " + esc(e.note) : "") + "</small></div>"; }).join("");
+      var t = d.totals || {};
+      var head = d.overall === "attention" ? '<div class="card" style="border:2px solid #D93025"><b style="color:#B3261E">Something needs a look.</b><div class="hint">At least one job failed or has not run when it should. Find the red ones below and press Run now to try again.</div></div>'
+        : d.overall === "new" ? '<div class="card" style="border:2px solid #FFB900"><b>Everything is installed, nothing has run yet.</b><div class="hint">That is normal on the first day. Press "Run every job once" below to see them all report, or wait for the night.</div></div>'
+        : '<div class="card" style="border:2px solid #00A94F"><b style="color:#0B7A3B">All good.</b><div class="hint">Every job is reporting on time.</div></div>';
+      var rows = d.jobs.map(function (j) {
+        return '<div class="item"><div class="row" style="justify-content:space-between;gap:8px"><b>' + esc(j.label) + "</b>" + pill(j.state) + "</div>" +
+          (j.what ? '<small style="display:block;margin-top:4px">' + esc(j.what) + "</small>" : "") +
+          '<small style="display:block;margin-top:2px"><b>When:</b> ' + esc(j.when || "") + " · " + (j.lastRun ? "<b>Last run:</b> " + fdate(j.lastRun) + (j.ageHours == null ? "" : " (" + j.ageHours + "h ago)") + (j.ms == null ? "" : " · took " + j.ms + " ms") + " · handled " + j.processed + (j.errors ? " · <b style=\"color:#B3261E\">" + j.errors + " problem(s)</b>" : "") : "never ran yet") + "</small>" +
+          (j.lastNote ? '<small style="display:block;color:#B3261E">' + esc(j.lastNote) + "</small>" : "") +
+          (j.runnable ? '<div style="margin-top:8px"><button class="btn" data-job="' + esc(j.job) + '">Run now</button></div>' : "") + "</div>";
+      }).join("");
+      var ev = (d.events || []).map(function (e) { return '<div class="item"><b>' + esc(String(e.job || "").replace(/_/g, " ")) + "</b> " + pill(e.status === "failed" ? "failed" : "warn") + "<small>" + fdate(e.finished_at) + (e.note ? " · " + esc(e.note) : "") + "</small></div>"; }).join("");
       $("#hl").innerHTML = head +
-        '<div class="card"><b>Circles right now</b><div class="hint">' + (t.brandsWithCircle || 0) + " brands have people · " + (t.reachable || 0) + " reachable · " + (t.waiting || 0) + " waiting (over a plan's limit) · " + (t.watches || 0) + ' "tell me when it\'s back" requests · ' + (t.deletedItems || 0) + " deleted items kept · " + (t.ledgerRows || 0) + ' history lines</div><div class="row" style="margin-top:8px"><button class="btn" id="hl-r1">Re-check follower numbers now</button><button class="btn" id="hl-r2" style="background:#555">Run clean-up now</button></div></div>' +
+        '<div class="card"><b>In plain numbers</b><div class="hint">' + (t.brandsWithCircle || 0) + " brands have a Circle · " + (t.reachable || 0) + " people reachable · " + (t.waiting || 0) + " waiting (over a plan's limit) · " + (t.watches || 0) + ' "tell me when it\'s back" requests · ' + (t.alertsWaiting || 0) + " alerts waiting to go out · " + (t.alertsFailed || 0) + " alerts that failed (see Messages) · " + (t.deletedItems || 0) + " deleted items kept · " + (t.ledgerRows || 0) + " lines in this ledger</div>" +
+        '<div style="margin-top:10px"><button class="btn" id="hl-all">Run every job once</button> <span class="hint" id="hl-prog"></span></div></div>' +
         '<h3 style="margin:14px 0 6px">Jobs</h3>' + rows + (ev ? '<h3 style="margin:14px 0 6px">Warnings and events</h3>' + ev : "");
-      $("#hl-r1").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/run-job", { job: "follow_nightly" }), "Done.", load); });
-      $("#hl-r2").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/run-job", { job: "steward_cleanup" }), "Done.", load); });
+      $$("#hl [data-job]").forEach(function (b) { b.addEventListener("click", function () { act(b, api("POST", "/api/admin/run-job", { job: b.dataset.job }), "Done. It reported below.", load); }); });
+      $("#hl-all").addEventListener("click", function (e) {
+        var btn = e.currentTarget, list = d.jobs.filter(function (j) { return j.runnable; }).map(function (j) { return j.job; }), i = 0; btn.disabled = true;
+        (function next() { if (i >= list.length) { $("#hl-prog").textContent = "All done."; btn.disabled = false; load(); return; } $("#hl-prog").textContent = "Running " + (i + 1) + " of " + list.length + "…"; api("POST", "/api/admin/run-job", { job: list[i++] }).catch(function () {}).then(next); })();
+      });
     }
     function load() { api("GET", "/api/admin/health").then(paint).catch(function (e) { $("#hl").innerHTML = '<div class="card">' + esc(e.message || "Couldn't load.") + "</div>"; }); }
     load();
+  }
+
+  /* ---- Messages (Round 12B): send to people, edit the automatic wording, set up channels, see what was sent ---- */
+  function messages(pane) {
+    var SUB = "send", D = null;
+    var SUBS = [["send", "Send a message"], ["wording", "Automatic wording"], ["channels", "Channels"], ["log", "Sent & failed"]];
+    function statsText(s) {
+      if (!s) return "";
+      var sk = s.skipped || {}, parts = ["reached " + (s.reached || 0)];
+      var by = []; if (s.sent) { if (s.sent.push) by.push(s.sent.push + " by phone"); if (s.sent.telegram) by.push(s.sent.telegram + " by Telegram"); if (s.sent.email) by.push(s.sent.email + " by email"); }
+      if (by.length) parts.push("(" + by.join(", ") + ")");
+      var held = []; if (s.deferred) held.push(s.deferred + " waiting for morning (quiet hours)"); if (sk.cap) held.push(sk.cap + " reached their daily limit"); if (sk.dup) held.push(sk.dup + " already heard from this brand today"); if (sk.quota) held.push(sk.quota + " held back by the plan's allowance"); if (sk.optout) held.push(sk.optout + " opted out"); if (sk.nochannel) held.push(sk.nochannel + " had no way to reach them");
+      if (held.length) parts.push("· held back: " + held.join(", "));
+      if (s.failed) parts.push("· <b style=\"color:#B3261E\">" + s.failed + " failed</b>");
+      return parts.join(" ");
+    }
+    function load(then) { api("GET", "/api/admin/notify").then(function (d) { D = d; then(); }).catch(function (e) { $("#ms").innerHTML = '<div class="card">' + esc(e.message || "Couldn't load.") + '<div class="hint">If this says the table is missing, run 09-round12b-migration.sql.</div></div>'; }); }
+    function shell() {
+      pane.innerHTML = '<p class="sub">Talk to your brands and customers. Messages go by phone alert, Telegram or email, only to people who allowed it (important account messages reach everyone).</p><div class="tabs" id="ms-tabs">' + SUBS.map(function (s) { return '<button data-s="' + s[0] + '" class="' + (s[0] === SUB ? "on" : "") + '">' + s[1] + "</button>"; }).join("") + '</div><div id="ms"><p class="sub">Loading…</p></div>';
+      $$("#ms-tabs button").forEach(function (b) { b.addEventListener("click", function () { SUB = b.dataset.s; shell(); }); });
+      load(function () { ({ send: send, wording: wording, channels: channels, log: log })[SUB](); });
+    }
+    function chBox(id, label, ok, why, checked) { return '<label class="row" style="gap:8px;margin:6px 0;opacity:' + (ok ? 1 : 0.5) + '"><input type="checkbox" id="' + id + '"' + (ok ? "" : " disabled") + (checked && ok ? " checked" : "") + ' style="width:auto"> <span>' + label + (ok ? "" : ' <small>(' + why + ")</small>") + "</span></label>"; }
+    function send() {
+      var C = D.channels, plans = (CFG.plans || []).map(function (p) { return '<option value="plan:' + esc(p.plan_id) + '">Brands on ' + esc(p.label) + "</option>"; }).join("");
+      $("#ms").innerHTML = '<div class="card"><label>Title</label><input id="sm-t" maxlength="80" placeholder="Short and clear"><div style="height:8px"></div><label>Message</label><textarea id="sm-b" maxlength="400" placeholder="One idea. Say what happened and what to do."></textarea><div style="height:8px"></div><label>Link (optional)</label><input id="sm-u" placeholder="/studio or https://..."><div style="height:12px"></div>' +
+        '<label>Who gets it?</label><select id="sm-a"><option value="all">Everyone with an account</option><option value="owners">Every brand owner</option><option value="free">Brands on the Free plan</option>' + plans + '<option value="country:">People in one country…</option><option value="category:">Brands in one category…</option><option value="brand:">One brand\'s owner…</option></select><input id="sm-a2" hidden placeholder="" style="margin-top:6px"><div style="height:12px"></div>' +
+        "<label>How should it be sent?</label>" + chBox("sm-c-push", "Phone alert", C.push.ready, "not set up: see Channels", true) + chBox("sm-c-telegram", "Telegram", C.telegram.tokenSet && C.telegram.botSet, "not set up: see Channels", false) + chBox("sm-c-email", "Email", C.email.ready, "not set up: see Channels", true) +
+        '<label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" id="sm-c-inapp" style="width:auto" checked> <span>Studio board (what brand owners see under "For you")</span></label>' +
+        '<label class="row" style="gap:8px;margin:12px 0 6px"><input type="checkbox" id="sm-imp" style="width:auto"> <span><b>This is important</b> (account or safety news). It ignores quiet hours and daily limits, and reaches people who did not opt in. Use rarely.</span></label>' +
+        '<label>When?</label><div class="row" style="gap:8px"><select id="sm-w" style="width:130px"><option value="now">Now</option><option value="later">Pick a time</option></select><input id="sm-d" type="datetime-local" hidden></div>' +
+        '<div class="hint" id="sm-pv" style="margin:12px 0"></div><div class="row" style="gap:8px"><button class="btn" id="sm-pre" style="background:#555">Check who will get it</button><button class="btn" id="sm-go">Send</button></div></div>';
+      var aud = function () { var a = $("#sm-a").value; return /:$/.test(a) ? a + $("#sm-a2").value.trim().toLowerCase().replace(/^@/, "") : a; };
+      $("#sm-a").addEventListener("change", function () { var v = this.value, i = $("#sm-a2"); i.hidden = !/:$/.test(v); i.placeholder = v === "country:" ? "Country code, for example NG" : v === "category:" ? "Category, for example retail" : "Brand link, the part after /b/"; });
+      $("#sm-w").addEventListener("change", function () { $("#sm-d").hidden = this.value !== "later"; });
+      $("#sm-pre").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/notify-broadcast", { preview: true, audience: aud(), important: $("#sm-imp").checked }), "Counted.", function (d) { $("#sm-pv").innerHTML = "<b>" + d.total.toLocaleString() + "</b> people match. <b>" + d.reachable.toLocaleString() + "</b> can be reached (" + d.optedIn.toLocaleString() + " have alerts switched on" + ($("#sm-imp").checked ? ", and important messages also reach the others by email" : "") + ")."; }); });
+      $("#sm-go").addEventListener("click", function (e) {
+        var ch = ["push", "telegram", "email"].filter(function (c) { var x = $("#sm-c-" + c); return x && x.checked && !x.disabled; }), when = null;
+        if ($("#sm-w").value === "later") { var v = $("#sm-d").value; if (!v) return toast("Pick the date and time.", true); when = new Date(v).toISOString().slice(0, 16).replace("T", " "); }
+        if (!confirm("Send this message?" + (when ? " It will go out at the time you picked." : " It starts going out now."))) return;
+        act(e.currentTarget, api("POST", "/api/admin/notify-broadcast", { title: $("#sm-t").value, body: $("#sm-b").value, url: $("#sm-u").value, audience: aud(), channels: ch, inapp: $("#sm-c-inapp").checked, important: $("#sm-imp").checked, when: when }), "Queued. Watch it under Sent & failed.", function () { SUB = "log"; shell(); });
+      });
+    }
+    var HOLDERS = { item_new: "{brand} {item} {price}", first_item: "{item} {brand}", first_review: "{brand}", trial_ending: "{days} {plan} {brand}", plan_ending: "{days} {plan} {brand}", payment_ok: "{plan} {until}", earnings: "{amount} {brand}", digest: "{count} {brand}" };
+    function wording() {
+      $("#ms").innerHTML = '<p class="sub">These messages are sent by BiziPlex by itself. Change the words any time. The words in curly brackets are filled in automatically, so keep them.</p>' + D.templates.map(function (t) {
+        var chs = String(t.channels || "").split(",");
+        return '<div class="card" data-k="' + esc(t.kind) + '"><b>' + esc(t.label || t.kind) + '</b><div class="hint">Can use: ' + esc(HOLDERS[t.kind] || "") + '</div><div style="height:8px"></div><label>Title</label><input class="tp-t" maxlength="120" value="' + esc(t.title_tpl) + '"><div style="height:8px"></div><label>Message</label><textarea class="tp-b" maxlength="400">' + esc(t.body_tpl) + '</textarea><div class="row" style="gap:14px;margin:8px 0;flex-wrap:wrap">' +
+          ["push", "telegram", "email"].map(function (c) { return '<label class="row" style="gap:6px"><input type="checkbox" class="tp-c" data-c="' + c + '" style="width:auto"' + (chs.indexOf(c) >= 0 ? " checked" : "") + "> " + (c === "push" ? "Phone" : c === "telegram" ? "Telegram" : "Email") + "</label>"; }).join("") +
+          '<label class="row" style="gap:6px"><input type="checkbox" class="tp-i" style="width:auto"' + (Number(t.important) ? " checked" : "") + '> Important</label><label class="row" style="gap:6px"><input type="checkbox" class="tp-e" style="width:auto"' + (Number(t.enabled) ? " checked" : "") + "> Switched on</label></div>" +
+          '<div class="hint">The order of the ticks above is the order BiziPlex tries (phone, then Telegram, then email).</div><button class="btn tp-s">Save</button></div>';
+      }).join("");
+      $$("#ms .tp-s").forEach(function (b) { b.addEventListener("click", function () { var c = b.closest(".card"); var chans = ["push", "telegram", "email"].filter(function (x) { return c.querySelector('.tp-c[data-c="' + x + '"]').checked; }); act(b, api("PUT", "/api/admin/notify-template", { kind: c.dataset.k, title_tpl: c.querySelector(".tp-t").value, body_tpl: c.querySelector(".tp-b").value, channels: chans.join(","), important: c.querySelector(".tp-i").checked ? 1 : 0, enabled: c.querySelector(".tp-e").checked ? 1 : 0 }), "Saved."); }); });
+    }
+    function channels() {
+      var C = D.channels, br = {}; (D.breaker || []).forEach(function (b) { br[b.channel] = b; });
+      function paused(ch) { var b = br[ch]; return b && b.paused_until && new Date(b.paused_until.replace(" ", "T") + "Z") > new Date() ? '<div class="hint" style="color:#B3261E">Paused until ' + fdate(b.paused_until) + " after repeated failures" + (b.last_error ? " (" + esc(b.last_error) + ")" : "") + ". Others are used meanwhile.</div>" : ""; }
+      function tick(ok) { return ok ? '<b style="color:#0B7A3B">✓</b>' : '<b style="color:#B3261E">✗</b>'; }
+      $("#ms").innerHTML = '<div class="card"><b>Master switch</b><div class="hint">' + (D.enabled ? "Alerts are ON." : "Alerts are OFF: nothing is sent. People still see updates in their feed.") + ' You can change this, the hours and the limits in <b>Settings</b>, section "Alerts &amp; messages".</div></div>' +
+        '<div class="card"><b>Phone alerts</b> ' + tick(C.push.ready) + '<div class="hint">Free, built in. ' + (C.push.ready ? C.push.phones + " phone(s) have turned them on." : "One step: press the button to create the keys BiziPlex uses to identify itself. Do this once.") + "</div>" + paused("push") +
+        '<div style="margin-top:8px"><button class="btn" id="ch-keys">' + (C.push.ready ? "Keys are ready" : "Create the keys") + '</button></div></div>' +
+        '<div class="card"><b>Telegram</b> ' + tick(C.telegram.tokenSet && C.telegram.botSet) + '<div class="hint">Free. People press Start on your bot to connect.<br>1. In Telegram, chat with <b>@BotFather</b> and create a bot. 2. Add the bot\'s token as a Worker secret named <b>TELEGRAM_BOT_TOKEN</b> ' + tick(C.telegram.tokenSet) + '. 3. In Settings, "Alerts &amp; messages", type the bot\'s name (without @) ' + tick(C.telegram.botSet) + ". 4. Press Connect below.<br>" + C.telegram.linked + " person(s) connected.</div>" + paused("telegram") + '<div style="margin-top:8px"><button class="btn" id="ch-tg">Connect Telegram</button></div></div>' +
+        '<div class="card"><b>Email</b> ' + tick(C.email.ready) + '<div class="hint">Provider now: <b>' + esc(C.email.provider) + "</b> · from: " + esc(C.email.from) + ". Email to ordinary customers needs either Cloudflare Workers Paid with Email Service (provider \"cloudflare\") or another service such as Resend (provider \"resend\", secret <b>RESEND_API_KEY</b>, and your domain verified with them). Choose in Settings, \"Alerts &amp; messages\". Admin secret present: " + tick(C.email.adminSecret) + " (needed for unsubscribe links).</div>" + paused("email") + "</div>" +
+        '<div class="card"><b>Send yourself a test</b><div class="hint">Type a brand link whose owner has turned that channel on (try your own).</div><input id="ts-slug" placeholder="brand link, for example zionstore" style="margin:6px 0"><div class="row" style="gap:8px"><button class="btn" data-t="push">Test phone</button><button class="btn" data-t="telegram">Test Telegram</button><button class="btn" data-t="email">Test email</button></div></div>';
+      $("#ch-keys").addEventListener("click", function (e) { if (C.push.ready) return toast("Already set up."); act(e.currentTarget, api("POST", "/api/admin/notify-keys", {}), "Keys created.", shell); });
+      $("#ch-tg").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/notify-telegram-setup", {}), "Telegram connected.", shell); });
+      $$("#ms [data-t]").forEach(function (b) { b.addEventListener("click", function () { b.disabled = true; api("POST", "/api/admin/notify-test", { slug: $("#ts-slug").value, channel: b.dataset.t }).then(function (d) { toast(d.success ? "Sent. Check that device." : "Not sent: " + ((d.result && (d.result.error || d.result.reason)) || "no way to reach them"), !d.success); }).catch(function (e) { toast(e.message, true); }).then(function () { b.disabled = false; }); }); });
+    }
+    function log() {
+      $("#ms").innerHTML = '<div class="card"><b>' + D.queued + ' alert(s) waiting</b> (quiet hours, or a second try)<div class="hint">A run happens every 5 minutes by itself. Press to send waiting alerts now.</div><div class="row" style="gap:8px;margin-top:8px"><button class="btn" id="lg-run">Send waiting alerts now</button></div></div>' +
+        "<h3>Messages and announcements</h3>" + (D.jobs.length ? D.jobs.map(function (j) {
+          return '<div class="item"><b>' + esc(j.title) + '</b> <small>' + esc(j.status) + " · " + (j.kind === "broadcast" ? "from you to " + esc(j.audience) : "a brand's announcement") + " · " + fdate(j.created_at) + "</small><small style=\"display:block\">" + statsText(j.stats) + (j.note ? " · " + esc(j.note) : "") + "</small>" +
+            (/queued|running|paused/.test(j.status) ? '<div class="row" style="gap:6px;margin-top:6px">' + (j.status === "paused" ? '<button class="btn" data-j="' + j.id + '" data-a="resume">Resume</button>' : '<button class="btn" style="background:#B07A00" data-j="' + j.id + '" data-a="pause">Pause</button>') + '<button class="btn" style="background:#D93025" data-j="' + j.id + '" data-a="cancel">Cancel</button></div>' : "") + "</div>";
+        }).join("") : '<div class="card">Nothing sent yet.</div>') +
+        '<h3 style="margin-top:14px">Alerts that failed</h3>' + (D.failed.length ? '<div class="card"><button class="btn" id="lg-retry">Try all failed alerts again</button></div>' + D.failed.map(function (f) { return '<div class="item"><b>' + esc(f.title) + "</b><small>" + esc(f.kind) + " via " + esc(f.channels) + " · tried " + f.tries + " times · " + esc(f.last_error || "unknown reason") + "</small></div>"; }).join("") : '<div class="card">No failed alerts. 🎉</div>');
+      $("#lg-run").addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/notify-run", {}), "Done.", shell); });
+      var r = $("#lg-retry"); if (r) r.addEventListener("click", function (e) { act(e.currentTarget, api("POST", "/api/admin/notify-retry", {}), "They will be tried again within minutes.", shell); });
+      $$("#ms [data-j]").forEach(function (b) { b.addEventListener("click", function () { act(b, api("POST", "/api/admin/notify-job", { id: Number(b.dataset.j), action: b.dataset.a }), "Done.", shell); }); });
+    }
+    shell();
   }
 
   function activity(pane) {
@@ -399,3 +493,4 @@
 
   if (secret) load(); else login();
 })();
+
