@@ -74,6 +74,7 @@
     wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/>',
     lock: '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     medal: '<circle cx="12" cy="15" r="5"/><path d="M8.5 3h3l1 5M15.5 3h-3l-1 5"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
     users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>'
   };
   function ic(n, size) { var s = size || 22; return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (P[n] || "") + "</svg>"; }
@@ -132,6 +133,7 @@
     { id: "profile", label: "Edit profile", icon: "edit" },
     { id: "inquiries", label: "Inquiries", icon: "chat", badge: function () { return S.stats && S.stats.inquiries ? S.stats.inquiries : null; } },
     { id: "circle", label: "My Circle", icon: "users", badge: function () { var c = S.stats && S.stats.circle; return c ? c.total || null : null; } },
+    { id: "alerts", label: "Updates", icon: "bell" },
     { id: "earn", label: "Earn", icon: "gift" },
     { id: "badges", label: "Badges", icon: "medal" },
     { id: "plan", label: "Plan", icon: "plan" }
@@ -395,6 +397,7 @@
       { id: "profile", label: "Edit profile", sub: "Logo, cover, gallery, contact", icon: "edit", c: "indigo" },
       { id: "inquiries", label: "Inquiries", sub: st.inquiries ? st.inquiries + " message" + (st.inquiries === 1 ? "" : "s") : "Messages from visitors", icon: "chat", c: "teal" },
       { id: "circle", label: "My Circle", sub: st.circle && st.circle.total ? st.circle.total + " " + (st.circle.total === 1 ? "person" : "people") : "People who follow you", icon: "users", c: "teal" },
+      { id: "alerts", label: "Updates", sub: "Messages & alerts to your people", icon: "bell", c: "indigo" },
       { id: "earn", label: "Earn", sub: "BiziPartner", icon: "gift", c: "pink" },
       { id: "plan", label: "Plan", sub: planName() + " plan", icon: "plan", c: "purple" }
     ];
@@ -891,6 +894,38 @@
     });
   };
 
+  /* ---- Updates: personal messages + alerts to my Circle (Round 12B) ---- */
+  PAGES.alerts = function (view, c) {
+    var pid = S.p.id;
+    return api("GET", "/api/notify/studio?profile_id=" + encodeURIComponent(pid)).then(function (d) {
+      if (c.stale()) return;
+      var NAMES = { push: "Phone alerts", telegram: "Telegram", email: "Email" }, html = "";
+      html += '<section class="bz-st-card"><span class="bz-st-pill green">Your people</span><h3 class="bz-st-h3" style="margin-top:8px">Tell my Circle about new items</h3>' +
+        (d.announceAllowed ? '<label class="bz-st-row" style="justify-content:space-between;gap:12px"><span>Announce each new item<small style="display:block;color:var(--ink-faint,#888)">Your ' + compact(d.followers) + ' ' + (d.followers === 1 ? "person sees" : "people see") + ' it in their feed, and anyone who allowed alerts is told.</small></span><input type="checkbox" id="al-ann"' + (d.announce ? " checked" : "") + ' style="width:22px;height:22px"></label>' : '<p class="bz-st-note" style="margin:0">Automatic announcements are paused by BiziPlex for now. Your new items still appear in your Circle\'s feed.</p>') +
+        (d.notifiable ? "" : '<p class="bz-st-note">Your plan does not include alerts yet. Everyone in your Circle still sees your items in their feed. <button type="button" class="bz-st-link" data-go="plan">See plans</button></p>') + "</section>";
+      if (d.notifiable) {
+        html += '<section class="bz-st-card"><h3 class="bz-st-h3">Alerts you can send this month</h3><p class="bz-st-note" style="margin-top:0">Each alert is one person told in one way. Seeing it in the feed is always free and unlimited.</p>' + d.usage.map(function (u) {
+          var unl = u.limit < 0, none = u.limit === 0, pct = unl || none ? (none ? 100 : 8) : Math.min(100, Math.round(u.used * 100 / u.limit));
+          return '<div class="bz-ci-quota" style="margin:10px 0"><div class="bz-st-progress-top"><strong>' + NAMES[u.channel] + "</strong><span>" + (none ? "not on your plan" : unl ? compact(u.used) + " sent · unlimited" : compact(u.used) + " / " + compact(u.limit)) + '</span></div><div class="bz-st-bar"><span style="width:' + pct + "%" + (none ? ";background:#bbb" : u.limit > 0 && u.used >= u.limit ? ";background:#D93025" : "") + '"></span></div></div>';
+        }).join("") + (d.usage.some(function (u) { return u.limit > 0 && u.used >= u.limit; }) ? '<p class="bz-st-note" style="color:#B3261E">You used all of one allowance. People still see your news in their feed. Upgrade to reach more of them.</p>' : "") + '<button type="button" class="bz-st-btn bz-st-btn-primary" data-go="plan" style="width:100%;margin-top:6px">Get more alerts</button></section>';
+      }
+      html += '<section class="bz-st-card"><h3 class="bz-st-h3">What happened to your announcements</h3>' + (d.jobs.length ? d.jobs.map(function (j) {
+        var s = j.stats || {}, by = []; if (s.sent) { if (s.sent.push) by.push(s.sent.push + " by phone"); if (s.sent.telegram) by.push(s.sent.telegram + " by Telegram"); if (s.sent.email) by.push(s.sent.email + " by email"); }
+        var line = j.status === "queued" ? "Waiting to go out…" : j.status === "running" ? "Sending… " + (s.reached || 0) + " reached so far" : s.reached ? "Alerted " + s.reached + (s.reached === 1 ? " person" : " people") + (by.length ? " (" + by.join(", ") + ")" : "") : (j.note || "Nobody had alerts turned on yet");
+        var extra = []; if (s.deferred) extra.push(s.deferred + " will be told in the morning"); if (s.skipped && s.skipped.quota) extra.push(s.skipped.quota + " not alerted: allowance used"); if (s.failed) extra.push(s.failed + " couldn't be reached");
+        return '<div class="bz-ci-want"><div><strong>' + esc(String(j.title)) + "</strong><div class=\"bz-st-note\" style=\"margin:2px 0 0\">" + esc(line) + (extra.length ? " · " + esc(extra.join(" · ")) : "") + "</div></div></div>";
+      }).join("") : '<p class="bz-st-note" style="margin:0">Nothing announced yet. Add an item and your Circle will hear about it.</p>') + "</section>";
+      html += '<section class="bz-st-card"><h3 class="bz-st-h3">Messages for you</h3>' + (d.inbox.length ? d.inbox.map(function (m) {
+        var inner = "<strong>" + esc(m.title) + '</strong><div class="bz-st-note" style="margin:2px 0 0">' + esc(m.body || "") + "</div>";
+        return '<div class="bz-ci-want"' + (m.read_at ? "" : ' style="font-weight:700"') + "><div>" + inner + "</div></div>";
+      }).join("") : '<p class="bz-st-note" style="margin:0">Payment receipts, plan reminders and earnings show up here and are sent to you too.</p>') + "</section>";
+      view.innerHTML = html;
+      var ann = view.querySelector("#al-ann");
+      if (ann) ann.addEventListener("change", function () { api("POST", "/api/notify/studio/prefs", { profile_id: pid, announce: ann.checked }).then(function () { toast(ann.checked ? "Your Circle will be told about new items." : "New items won't be announced. They still show in the feed."); }).catch(function () { ann.checked = !ann.checked; toast("Couldn't save that.", "error"); }); });
+      api("POST", "/api/notify/inbox/read").catch(function () {});
+    });
+  };
+
   /* ---- My Circle (Round 12A) ---- */
   PAGES.circle = function (view, c) {
     var pid = S.p.id;
@@ -910,7 +945,7 @@
         (L.mode === "masked" ? '<p class="bz-st-note">For their privacy, names are shortened and pictures can\'t be opened.</p>' : "") +
         (L.hasMore ? '<button type="button" class="bz-st-btn bz-st-btn-ghost" id="ci-more" data-next="' + L.people.length + '" style="width:100%">Show more</button>' : "") + "</section>";
       if (w.total > 0) html += '<section class="bz-st-card"><h3 class="bz-st-h3">Asked to hear when it\'s back</h3><p class="bz-st-note">People who tapped "tell me" on an item. These are people ready to buy.</p>' + w.top.map(function (x) { return '<div class="bz-ci-want"><span>' + esc(x.name) + (x.available ? "" : '<span class="bz-ci-tag">not showing</span>') + "</span><b>" + x.n + (x.n === 1 ? " person" : " people") + "</b></div>"; }).join("") + "</section>";
-      html += '<section class="bz-st-card"><h3 class="bz-st-h3">Messaging your Circle</h3><p class="bz-st-note" style="margin:0">' + (q.notifiable ? "Your plan includes messages to your people. Sending is arriving in the next update, so you can tell them about new items." : "Messages to your people come with a paid plan. Until then, everyone who joins is counted and kept for you.") + "</p></section>";
+      html += '<section class="bz-st-card"><h3 class="bz-st-h3">Telling your Circle</h3><p class="bz-st-note" style="margin:0 0 10px">' + (q.notifiable ? "Every time you add an item, your Circle sees it in their feed, and people who allowed alerts get a pop-up, Telegram message or email." : "Your Circle sees every new item in their feed. Alerts that pop up on their phones come with a paid plan.") + '</p><button type="button" class="bz-st-btn bz-st-btn-ghost" data-go="alerts" style="width:100%">See my alerts &amp; messages</button></section>';
       view.innerHTML = html;
       var more = view.querySelector("#ci-more");
       if (more) more.addEventListener("click", function () {
