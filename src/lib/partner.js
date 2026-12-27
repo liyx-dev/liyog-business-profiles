@@ -178,6 +178,8 @@ export async function creditCommission(env, paymentId, { now = Date.now() } = {}
     if (/UNIQUE/i.test(String(e && e.message))) return { skipped: "already credited" };
     throw e;
   }
+try { const { notifyUser } = await import("./notify.js"); await notifyUser(env, partnerUser, "earnings", { amount: "₦" + Math.round(amount / 100).toLocaleString("en-NG"), brand: pay.business_name }, { url: "/studio" }); } catch (e) { /* never blocks earning */ }
+
   return { credited: amount, status, partner: partnerUser };
 }
 
