@@ -306,7 +306,8 @@ export async function confirmPayment(env, paymentId, authorization = null, { now
   if (dropTrial || dropGift || bonusMs) await audit(env, "system", "paid_over_free_plan", pay.profile_id, `${dropTrial ? "trial ended " : ""}${dropGift ? "gift ended " : ""}${bonusMs ? "+" + Math.round(bonusMs / DAY) + " bonus days" : ""}`.trim());
   await applyPlanChange(env, pay.profile_id, { now });
   try { await creditCommission(env, paymentId, { now }); } catch (e) { console.error("Commission credit failed (the payment itself is confirmed):", e); }
-  return { ok: true, periodEnd: sqlTime(newEnd), autoRenew: !!autoRenew };
+  try { const { notifyUser } = await import("./notify.js"); const { results: pn } = await env.DB.prepare("SELECT owner_id, slug FROM profiles WHERE id = ?").bind(pay.profile_id).all(); if (pn[0]) await notifyUser(env, pn[0].owner_id, "payment_ok", { plan: (cat.byId[pay.plan_id] || {}).label || "paid", until: sqlTime(newEnd).slice(0, 10) }, { url: `/studio/${encodeURIComponent(pn[0].slug)}/plan` }); } catch (e) { console.error("Payment message failed (non-fatal):", e); }
+return { ok: true, periodEnd: sqlTime(newEnd), autoRenew: !!autoRenew };
 }
 
 async function paystackVerify(env, reference) {
