@@ -117,15 +117,15 @@
     var nm = names[id] || "this brand";
     var s = openSheet('<div class="bz-fl-ic is-on">' + icon("ok") + "</div><h3>" + esc(cfg.joined) + ": " + esc(nm) + '</h3><p class="bz-fl-sub">You\'ll be among the first to hear about new items.</p>' +
       '<label class="bz-fl-row"><input type="checkbox" id="bz-fl-priv"' + (hidePublic ? " checked" : "") + '><span>Keep me private on lists<small>The brand still counts you, but your name and picture are never shown.</small></span></label>' +
-      '<button type="button" class="bz-fl-leave" id="bz-fl-leave">Leave this ' + esc(String(cfg.member || "").toLowerCase().indexOf("circle") > -1 ? "Circle" : "list") + "</button>", "Manage");
+      '<a class="bz-fl-link" href="/updates">My updates &amp; alerts ›</a>' + '<button type="button" class="bz-fl-leave" id="bz-fl-leave">Leave this ' + esc(String(cfg.member || "").toLowerCase().indexOf("circle") > -1 ? "Circle" : "list") + "</button>", "Manage");
     s.querySelector("#bz-fl-priv").addEventListener("change", function (e) { hidePublic = e.target.checked; post("/api/follow/prefs", { hide_public: hidePublic }); });
     s.querySelector("#bz-fl-leave").addEventListener("click", function () { closeSheet(); leave(id); });
   }
   function onToggle(el) {
     var id = el.getAttribute("data-follow-brand"), surface = el.getAttribute("data-follow-surface") || el.getAttribute("data-follow-variant") || "";
     if (following[id]) return manage(id);
-    if (!signedIn) return askSignIn("Join " + (names[id] || "this brand") + "'s Circle", function () { join(id, surface).then(function (ok) { if (ok) toast("You're in " + (names[id] || "the") + " Circle", "success"); }); });
-    join(id, surface).then(function (ok) { if (ok) toast("You joined " + (names[id] || "the") + " Circle", "success"); });
+    if (!signedIn) return askSignIn("Join " + (names[id] || "this brand") + "'s Circle", function () { join(id, surface).then(function (ok) { if (ok) { toast("You're in " + (names[id] || "the") + " Circle", "success"); afterJoin(id); } }); });
+    join(id, surface).then(function (ok) { if (ok) { toast("You joined " + (names[id] || "the") + " Circle", "success"); afterJoin(id); } });
   }
   document.addEventListener("click", function (e) {
     var b = e.target.closest && e.target.closest("[data-fl='toggle']"); if (b) { e.preventDefault(); e.stopPropagation(); var root = b.closest("[data-follow-brand]"); if (root) onToggle(root); return; }
@@ -159,6 +159,27 @@
     };
     if (!signedIn) return askSignIn(kind === "drop" ? "Sign in to hear about price drops" : "Sign in so we can tell you when it's back", run);
     run();
+  }
+
+  /* ---------- Round 12B: right after joining, offer alerts; and a small prompt other screens can reuse ---------- */
+  function loadNotify() {
+    if (window.LiyogNotify) return Promise.resolve(window.LiyogNotify);
+    return new Promise(function (resolve) { var s = document.createElement("script"); s.src = BASE + "/notify-ui.js"; s.async = true; s.onload = function () { resolve(window.LiyogNotify || null); }; s.onerror = function () { resolve(null); }; document.head.appendChild(s); });
+  }
+  function afterJoin(id) { setTimeout(function () { loadNotify().then(function (n) { if (n && n.afterJoin) n.afterJoin(id, names[id]); }); }, 1400); }
+  /** Puts a small "join the Circle" question into any element (the review form uses it). Resolves true when it was shown. */
+  function inlinePrompt(profile, el) {
+    var id = profile && profile.id; if (!id || !el) return Promise.resolve(false);
+    return getConfig().then(function () {
+      if (!cfg || !cfg.enabled || !cfg.nudgeOn) return false;
+      return post("/api/follow/states", { ids: [id] }).then(function (d) {
+        if (!d || !d.ok) return false; signedIn = !!d.signedIn; if ((d.following || []).indexOf(id) > -1) return false;
+        names[id] = profile.business_name || names[id];
+        el.innerHTML = '<div class="bz-fl-inline"><p>' + esc(String(cfg.nudgeText || "").replace(/\{brand\}/g, profile.business_name || "this brand")) + '</p><button type="button" class="bz-fl-btn bz-fl-full">' + esc(cfg.join) + "</button></div>";
+        el.querySelector("button").addEventListener("click", function () { var b = this; b.disabled = true; var go = function () { join(id, "review").then(function (ok) { el.innerHTML = ok ? '<div class="bz-fl-inline"><p>' + esc(cfg.joined) + " ✓</p></div>" : ""; if (ok) afterJoin(id); }); }; if (!signedIn) askSignIn("Join " + (names[id] || "this brand") + "'s Circle", go); else go(); });
+        return true;
+      });
+    }).catch(function () { return false; });
   }
   function offerJoin(id) {
     toast("Saved. Also hear about new items from " + (names[id] || "this brand") + "?", "success", { duration: 6500, actionLabel: cfg.join, actionOnClick: function () { join(id, "watch"); } });
@@ -198,6 +219,6 @@
   function boot() { hydrate(document); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 
-  window.LiyogFollow = { hydrate: hydrate, mountBrand: mountBrand, nudge: nudge, join: join, getConfig: getConfig };
+  window.LiyogFollow = { hydrate: hydrate, mountBrand: mountBrand, nudge: nudge, join: join, getConfig: getConfig, inlinePrompt: inlinePrompt };
 })();
 
