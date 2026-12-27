@@ -56,7 +56,10 @@ import { smartNotFound, renderBrandUnavailable } from "./lib/unavailable.js";
 import FOLLOW_UI_JS from "./assets/follow-ui.txt";
 import FOLLOW_CSS from "./assets/follow-css.txt";
 import { routeFollowApi, runFollowNightly } from "./lib/follow.js";
-import { routeStewardApi, runJob, runStewardCleanup } from "./lib/steward.js";
+import { routeStewardApi, runJob, runStewardCleanup, setJobRunners } from "./lib/steward.js";
+import NOTIFY_UI_JS from "./assets/notify-ui.txt";
+import { routeNotifyApi, runNotifyQueue, runNotifyNightly, onItemPublished, notifyFirstReview } from "./lib/notify.js";
+import { updatesShellHtml } from "./lib/updates-page.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
 
@@ -184,6 +187,30 @@ function formatContactLink(contact) {
   return `https://wa.me/${cleanNumber}`;
 }
 
+// Each cron run has its own small budget on Workers Free, so the work is split into groups.
+const JOB_FUNCS = {
+  logs_cleanup: (env) => cleanupOldLogs(env),
+  plan_nightly: (env) => runPlanNightly(env),
+  partner_nightly: (env) => runPartnerNightly(env),
+  round11_nightly: (env) => runRound11Nightly(env),
+  reviews_archive: (env) => reviews.runScheduledArchive(env),
+  review_insights: (env) => reviews.runScheduledInsights(env),
+  product_insights: (env) => productsEngagement.runScheduledProductInsights(env),
+  catalogue_insights: (env) => productsEngagement.runScheduledCatalogueInsights(env),
+  shop_maintenance: (env) => runShopMaintenance(env),
+  follow_nightly: (env) => runFollowNightly(env),
+  steward_cleanup: (env) => runStewardCleanup(env),
+  notify_nightly: (env) => runNotifyNightly(env),
+  notify_queue: (env) => runNotifyQueue(env)
+};
+const JOB_GROUPS = {
+  "0 3 * * *": ["logs_cleanup", "plan_nightly", "partner_nightly", "round11_nightly"],
+  "10 3 * * *": ["reviews_archive", "review_insights", "product_insights", "catalogue_insights", "shop_maintenance"],
+  "20 3 * * *": ["follow_nightly", "steward_cleanup", "notify_nightly"],
+  "*/5 * * * *": ["notify_queue"]
+};
+setJobRunners(JOB_FUNCS);
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -247,6 +274,7 @@ if (url.pathname === "/shop.css") return new Response(SHOP_CSS, { headers: { "co
 if (url.pathname === "/badges.css") return new Response(BADGES_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
    if (url.pathname === "/follow.css") return new Response(FOLLOW_CSS, { headers: { "content-type": "text/css; charset=utf-8", ...NO_CACHE_HEADERS } });
 if (url.pathname === "/follow-ui.js") return new Response(FOLLOW_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
+if (url.pathname === "/notify-ui.js") return new Response(NOTIFY_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
  if (url.pathname === "/shop-ui.js") return new Response(SHOP_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
     if (url.pathname === "/studio-ui.js") return new Response(STUDIO_UI_JS, { headers: { "content-type": "application/javascript; charset=utf-8", ...NO_CACHE_HEADERS } });
 
@@ -901,6 +929,8 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
         console.error("Product slug backfill failed (non-fatal):", err);
       }
 
+try { const _b = await createResponse.clone().json(); const _pid = _b && (_b.productId || (_b.product && _b.product.id) || _b.id); if (_pid) ctx.waitUntil(onItemPublished(env, _pid, { origin: url.origin })); } catch (e) { /* never blocks saving */ }
+
       return createResponse;
     }
 
@@ -910,7 +940,10 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
       const userId = sessionToken ? await verifySessionToken(env, sessionToken) : null;
       if (!userId) return jsonResponse({ error: "Not authenticated" }, 401);
       const productId = url.pathname.split("/")[3];
-      return handleUpdateProduct(request, env, userId, productId);
+      // Announce a new added item
+const upd = await handleUpdateProduct(request, env, userId, productId);
+      if (upd.ok) ctx.waitUntil(onItemPublished(env, productId, { origin: url.origin }));
+      return upd;
     }
 
     // ---- Products: delete ----
@@ -951,6 +984,9 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
       if (!userId) return jsonResponse({ error: "Not authenticated" }, 401);
       return handleUploadProductImage(request, env, userId, url);
     }
+
+// serves /sw.js with phone-alert support
+{ const notifyResponse = await routeNotifyApi(request, env, ctx, url); if (notifyResponse) return notifyResponse; }
 
 // Shop API
 { const shopResponse = await routeShopApi(request, env, ctx, url); if (shopResponse) return shopResponse; }
@@ -1387,6 +1423,7 @@ if (url.pathname === "/api/boost/recap" && request.method === "GET") {
         // submission. maybeGenerateInsight() itself also swallows its own
         // errors as a second layer of protection.
         ctx.waitUntil(reviews.maybeGenerateInsight(env, body.profile_id));
+ctx.waitUntil(notifyFirstReview(env, body.profile_id));
         return response;
       } catch (err) {
         if (err instanceof reviews.UserFacingError) return jsonResponse({ error: err.message }, err.status);
@@ -1564,6 +1601,7 @@ if (url.pathname.match(/^\/collection\/[^/]+\/[^/]+$/)) {
       if (url.pathname === "/") return renderHomePage(url);
       if (url.pathname === "/explore") return renderExplorePage(url);
       if (url.pathname === "/join") return htmlResponse(profileShellHtml(url));
+if (url.pathname === "/updates") return htmlResponse(updatesShellHtml(url));
 if (url.pathname === "/studio" || url.pathname.startsWith("/studio/")) return htmlResponse(studioShellHtml(url));
 if (url.pathname === "/admin") return htmlResponse(adminShellHtml(url));
 if (url.pathname === "/partner-terms") return await renderPartnerTerms(url, env);
@@ -1640,19 +1678,10 @@ try {
 
   },
 
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(runJob(env, "logs_cleanup", () => cleanupOldLogs(env)));
-    ctx.waitUntil(runJob(env, "reviews_archive", () => reviews.runScheduledArchive(env)));
-    ctx.waitUntil(runJob(env, "review_insights", () => reviews.runScheduledInsights(env)));
-    ctx.waitUntil(runJob(env, "product_insights", () => productsEngagement.runScheduledProductInsights(env)));
-    ctx.waitUntil(runJob(env, "catalogue_insights", () => productsEngagement.runScheduledCatalogueInsights(env)));
-    ctx.waitUntil(runJob(env, "shop_maintenance", () => runShopMaintenance(env)));
-    ctx.waitUntil(runJob(env, "plan_nightly", () => runPlanNightly(env)));
-    ctx.waitUntil(runJob(env, "partner_nightly", () => runPartnerNightly(env)));
-    ctx.waitUntil(runJob(env, "round11_nightly", () => runRound11Nightly(env)));
-    ctx.waitUntil(runJob(env, "follow_nightly", () => runFollowNightly(env)));
-    ctx.waitUntil(runJob(env, "steward_cleanup", () => runStewardCleanup(env)));
-  }
+async scheduled(event, env, ctx) {
+    const group = JOB_GROUPS[event.cron] || JOB_GROUPS["0 3 * * *"];
+    for (const name of group) ctx.waitUntil(runJob(env, name, () => JOB_FUNCS[name](env), name === "notify_queue" ? { skipIdle: true } : {}));
+  }  
 };
 
 // How long an UNPAID boost request (manual WhatsApp request or abandoned card
