@@ -161,7 +161,7 @@ async function join(request, env) {
   const { results: ex } = await env.DB.prepare("SELECT id, status FROM follows WHERE profile_id = ? AND user_id = ?").bind(brand.id, uid).all();
   if (ex[0] && ex[0].status !== "left") return J({ ok: true, following: true, already: true, count: publicCount((await readStats(env, [brand.id]))[brand.id], S) });
 
-  if (await one("SELECT COUNT(*) AS n FROM follows WHERE user_id = ? AND status != 'left'", uid) >= S.follow_max_per_user) return bad("You've joined the most Circles allowed. Leave one to join another.", 400);
+  if (S.follow_max_per_user > 0 && await one("SELECT COUNT(*) AS n FROM follows WHERE user_id = ? AND status != 'left'", uid) >= S.follow_max_per_user) return bad("You've joined the most Circles allowed. Leave one to join another.", 400);
 
   // sudden flood of new people for one brand on one server: slow it down (the nightly Steward also looks at the data)
   const minute = Math.floor(Date.now() / 60000), bk = brand.id + ":" + minute, seen = (memGet(mem.burst, bk, 70000) || 0) + 1;
@@ -243,7 +243,7 @@ async function watchAdd(request, env) {
   if (it.brand.owner_id === uid) return bad("This is your own item.", 400);
   const one = async (sql, ...x) => { const { results } = await env.DB.prepare(sql).bind(...x).all(); return Number(results[0] && results[0].n) || 0; };
   if (await one("SELECT COUNT(*) AS n FROM item_watch WHERE user_id = ? AND created_at > ?", uid, sqlTime(Date.now() - 3600e3)) >= 30) return bad("You're going a little fast. Please try again in a few minutes.", 429);
-  if (await one("SELECT COUNT(*) AS n FROM item_watch WHERE user_id = ? AND notified_at IS NULL", uid) >= S.watch_max_per_user) return bad("You're already watching the most items allowed.", 400);
+  if (S.watch_max_per_user > 0 && await one("SELECT COUNT(*) AS n FROM item_watch WHERE user_id = ? AND notified_at IS NULL", uid) >= S.watch_max_per_user) return bad("You're already watching the most items allowed.", 400);
   await env.DB.prepare("INSERT OR IGNORE INTO item_watch (product_id, profile_id, user_id, kind, price_minor) VALUES (?, ?, ?, ?, ?)").bind(it.id, it.profile_id, uid, kind, it.price_minor == null ? null : it.price_minor).run();
   return J({ ok: true, watching: true, kind });
 }
@@ -411,3 +411,4 @@ export async function routeFollowApi(request, env, ctx, url) {
   }
   return null;
 }
+
