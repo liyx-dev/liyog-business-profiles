@@ -802,8 +802,19 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
         ? "Thanks! Your review is being checked and will appear shortly."
         : "Thanks for sharing your experience!";
       statusEl.className = "lp-edit-form-status lp-edit-success";
-      submitBtn.textContent = "Submitted";
-      setTimeout(() => window.location.reload(), 1600);
+      // after someone submits a review, offer the Circle
+submitBtn.textContent = "Submitted";
+      const slot = document.createElement("div");
+      submitBtn.insertAdjacentElement("afterend", slot);
+      const shown = window.LiyogFollow && window.LiyogFollow.inlinePrompt ? await window.LiyogFollow.inlinePrompt(p, slot) : false;
+      if (shown) {
+        submitBtn.hidden = true;
+        const done = document.createElement("button");
+        done.type = "button"; done.className = "lp-btn lp-btn-secondary"; done.textContent = "Done";
+        done.addEventListener("click", () => window.location.reload());
+        slot.insertAdjacentElement("afterend", done);
+      } else setTimeout(() => window.location.reload(), 1600);
+
     } catch (err) {
       statusEl.textContent = err.message || "Something went wrong. Please try again.";
       statusEl.className = "lp-edit-form-status lp-edit-error";
@@ -830,3 +841,4 @@ const WORKER_BASE = /^(www\.)?biziplex\.com$/.test(location.hostname) ? location
   // Expose the mount function for profile-js.txt to call.
   window.LiyogReviews = { mountReviews };
 })();
+
