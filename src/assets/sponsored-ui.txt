@@ -552,11 +552,27 @@
         </a>
         ${profile.badges_html ? `<div class="bz-badges bz-badges-card">${profile.badges_html}</div>` : ""}
         ${adCtaRowHtml(profile, opts.linkMode)}
+${quickFollowHtml(profile.id, profile.business_name)}
         ${profile.isSponsored ? adInfoTriggerHtml(profile.business_name, linkBase) : ""}
       </div>
     `;
   }
+
   function truncate(str, n) { return str && str.length > n ? str.slice(0, n - 1) + "…" : str; }
+
+// the small "+" that joins a brand's Circle without opening the brand
+  function quickFollowHtml(id, name) {
+    if (!id || !/^[A-Za-z0-9-]{8,64}$/.test(String(id))) return "";
+    return `<div class="bz-fl-quick" data-follow-brand="${escAttr(id)}" data-follow-name="${escAttr(name || "")}" data-follow-variant="plus" data-follow-surface="sponsored"></div>`;
+  }
+  function withQuickFollow(cardHtml, product) {
+    const id = product && product.profile_id;
+    if (!id || !/^[A-Za-z0-9-]{8,64}$/.test(String(id))) return cardHtml;
+    const w = document.createElement("div"); w.innerHTML = cardHtml.trim();
+    const card = w.querySelector(".lp-prodcard"); if (!card) return cardHtml;
+    card.insertAdjacentHTML("beforeend", quickFollowHtml(id, product.profile_business_name));
+    return w.innerHTML;
+  }
 
   // ---------------------------------------------------------------------
   // Horizontal-scroll strip shell — used by ALL THREE surfaces. Mirrors
@@ -748,7 +764,7 @@
     const ui = window.LiyogProductUI;
     const fakeProfile = fakeProfileFor(product);
     const cardHtml = ui.compactCardHtml(product, fakeProfile, false);
-if (!product.isSponsored) return withCardBadges(cardHtml, product.badges_html);
+if (!product.isSponsored) return withQuickFollow(withCardBadges(cardHtml, product.badges_html), product);
 
     const href = ui.buildProductPageUrl(product, fakeProfile);
     const wrapper = document.createElement("div");
@@ -768,7 +784,8 @@ if (!product.isSponsored) return withCardBadges(cardHtml, product.badges_html);
       cardEl.insertAdjacentHTML("afterbegin", adBadgeHtml());
       cardEl.insertAdjacentHTML("beforeend", adInfoTriggerHtml(product.profile_business_name || "This brand", href));
     }
-    return withCardBadges(wrapper.innerHTML, product.badges_html);
+    
+return withQuickFollow(withCardBadges(wrapper.innerHTML, product.badges_html), product);
   }
 
 // A small row of badge icons at the top of a product card's text area. Tapping one explains it (handled in brands.js).
@@ -1215,3 +1232,4 @@ if (!product.isSponsored) return withCardBadges(cardHtml, product.badges_html);
     scanEmbeds: initDeclarativeEmbeds
   };
 })();
+
