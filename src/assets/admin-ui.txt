@@ -51,10 +51,10 @@
   }
 
   function draw() {
-    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["badges", "Badges"], ["messages", "Messages"], ["health", "System health"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
+    var tabs = [["overview", "Overview"], ["payments", "Payments", CFG.pendingPayments], ["partners", "Partners"], ["payouts", "Payouts", CFG.openPayouts], ["brands", "Brands & plans"], ["inspect", "Brand inspector"], ["badges", "Badges"], ["pulse", "Pulse"], ["messages", "Messages"], ["health", "System health"], ["settings", "Settings"], ["limits", "Plans & limits"], ["prices", "Prices"], ["countries", "Countries & banks"], ["board", "Board"], ["terms", "Terms"], ["activity", "Activity"]];
     root.innerHTML = '<h1>Admin</h1><p class="sub">Plans, payments, countries and prices. Changes save as you go.</p><div class="tabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (t[0] === TAB ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="dot">' + t[2] + "</span>" : "") + "</button>"; }).join("") + '</div><div id="pane"></div>';
     $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; draw(); }); });
-    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, badges: badges, health: health, messages: messages, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
+    ({ overview: overview, payments: payments, partners: partners, payouts: payouts, brands: brands, inspect: inspect, badges: badges, health: health, messages: messages, pulse: pulse, settings: settings, limits: limits, prices: prices, countries: countries, activity: activity, board: board, terms: terms })[TAB]($("#pane"));
   }
   function planOptions(withNone, sel) { return (withNone ? '<option value="">none</option>' : "") + CFG.plans.map(function (p) { return '<option value="' + p.plan_id + '"' + (p.plan_id === sel ? " selected" : "") + ">" + esc(p.label) + (p.legacy_tier_id ? "" : " (no tier link)") + "</option>"; }).join(""); }
 
@@ -402,6 +402,24 @@
     }
     function load() { api("GET", "/api/admin/health").then(paint).catch(function (e) { $("#hl").innerHTML = '<div class="card">' + esc(e.message || "Couldn't load.") + "</div>"; }); }
     load();
+  }
+
+  /* ---- Pulse (Round 12C): how the whole platform is doing, and the Coach's advice wording ---- */
+  function pulse(pane) {
+    pane.innerHTML = '<p class="sub">The platform in plain numbers. Everything here is counted, nothing is guessed.</p><div id="pl"><p class="sub">Loading…</p></div>';
+    Promise.all([api("GET", "/api/admin/pulse"), api("GET", "/api/admin/coach")]).then(function (r) {
+      var d = r[0], rules = r[1].rules, n = function (x) { return Number(x || 0).toLocaleString(); };
+      function card(t, v, sub) { return '<div class="item"><b style="font-size:22px">' + n(v) + "</b><small style=\"display:block\">" + t + (sub ? " · " + sub : "") + "</small></div>"; }
+      var usage = (d.alertsThisMonth || []).map(function (u) { return (u.channel === "push" ? "phone" : u.channel) + " " + n(u.n); }).join(", ") || "none yet";
+      var jobs = (d.jobs || []).map(function (j) { return j.status + " " + j.n; }).join(", ") || "none";
+      $("#pl").innerHTML = '<div class="card"><b>Today</b>' + card("Brands (live)", d.brands) + card("Brands visited today", d.activeToday) + card("Visits today", d.viewsToday) + card("WhatsApp + Call taps today", d.tapsToday) + "</div>" +
+        '<div class="card"><b>People</b>' + card("People in Circles", d.circles, n(d.waiting) + " waiting (over a plan's limit)") + card("People who turned on alerts", d.people.withAlerts, n(d.people.phones) + " phones, " + n(d.people.telegram) + " Telegram") + "</div>" +
+        '<div class="card"><b>Alerts</b><div class="hint">This month: ' + usage + "<br>Waiting to go out: " + n(d.waitingAlerts) + " · Failed: <b" + (d.failedAlerts ? ' style="color:#B3261E"' : "") + ">" + n(d.failedAlerts) + "</b> (see Messages > Sent &amp; failed)<br>Sending jobs: " + jobs + "</div></div>" +
+        '<div class="card"><b>What brands are being advised most</b><div class="hint">' + ((d.topAdvice || []).map(function (a) { return String(a.k).replace(/_/g, " ") + " (" + n(a.n) + ")"; }).join(" · ") || "No advice shown yet.") + "</div></div>" +
+        '<h3 style="margin:14px 0 6px">Advice wording</h3><p class="sub">Each brand sees ONE of these at a time, for a week. Reword it, or switch one off. Keep the words in curly brackets.</p>' +
+        rules.map(function (x) { return '<div class="card" data-k="' + esc(x.key) + '"><b>' + esc(x.key.replace(/_/g, " ")) + '</b><div class="hint">Built-in: ' + esc(x.builtin) + '</div><textarea class="cr-m" maxlength="240" placeholder="Leave empty to use the built-in words">' + esc(x.message) + '</textarea><label class="row" style="gap:6px;margin:6px 0"><input type="checkbox" class="cr-e" style="width:auto"' + (x.enabled ? " checked" : "") + "> Show this advice</label><button class=\"btn cr-s\">Save</button></div>"; }).join("");
+      $$("#pl .cr-s").forEach(function (b) { b.addEventListener("click", function () { var c = b.closest(".card"); act(b, api("PUT", "/api/admin/coach", { key: c.dataset.k, message: c.querySelector(".cr-m").value, enabled: c.querySelector(".cr-e").checked ? 1 : 0 }), "Saved."); }); });
+    }).catch(function (e) { $("#pl").innerHTML = '<div class="card">' + esc(e.message || "Couldn't load.") + '<div class="hint">If it says a table is missing, run 10-round12c-migration.sql.</div></div>'; });
   }
 
   /* ---- Messages (Round 12B): send to people, edit the automatic wording, set up channels, see what was sent ---- */
