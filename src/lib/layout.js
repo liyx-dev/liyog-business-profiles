@@ -95,6 +95,7 @@ export function serveManifest(origin) {
 // Icons (inline SVG, no extra requests)
 // ---------------------------------------------------------------------
 const ICON = {
+bell: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
   search: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
   moon: '<svg class="bz-ico-moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
   sun: '<svg class="bz-ico-sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
@@ -150,6 +151,7 @@ export function siteHeaderHtml({ active = "" } = {}) {
     </nav>
     <div class="bz-actions">
       <button type="button" class="bz-icon-btn bz-search-toggle" id="bz-search-toggle" aria-label="Search" aria-expanded="false">${ICON.search}</button>
+<a class="bz-icon-btn bz-bell" id="bz-bell" href="/updates" aria-label="My updates" style="display:none;position:relative">${ICON.bell}<i id="bz-bell-n" style="display:none"></i></a>
       <button type="button" class="bz-icon-btn bz-theme-toggle" id="bz-theme-toggle" aria-label="Switch to dark mode" aria-pressed="false">${ICON.moon}${ICON.sun}</button>
       <div class="bz-auth" id="bz-auth">
         <a class="bz-btn bz-btn-ghost bz-signin" href="/join">Sign in</a>
