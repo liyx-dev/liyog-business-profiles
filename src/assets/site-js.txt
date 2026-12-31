@@ -115,6 +115,7 @@ tab.setAttribute("href", user.p.length > 1 ? "/studio" : "/studio/" + encodeURIC
   function renderSignedOut() {
     var box = $("bz-auth");
     if (box && signedOutHtml !== null) box.innerHTML = signedOutHtml;
+var bl = $("bz-bell"); if (bl) bl.style.display = "none";
     setAccountTab(null);
   }
 
@@ -145,6 +146,7 @@ if (profiles.length) menu.appendChild(el("a", { href: profiles.length > 1 ? "/st
         menu.appendChild(a);
       });
     }
+menu.appendChild(el("a", { href: "/updates", role: "menuitem" }, [el("span", { text: "My updates & alerts" })]));
     menu.appendChild(el("a", { href: "/join", role: "menuitem" }, [el("span", { text: profiles.length ? "Create another profile" : "Create your profile" })]));
     var out = el("button", { type: "button", role: "menuitem", "class": "bz-menu-danger" }, [el("span", { text: "Sign out" })]);
     out.addEventListener("click", function () {
@@ -168,8 +170,25 @@ if (profiles.length) menu.appendChild(el("a", { href: profiles.length > 1 ? "/st
     });
     document.addEventListener("click", function (e) { if (!wrap.contains(e.target)) closeMenu(); });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeMenu(); });
-
+wireBell();
     setAccountTab(user);
+  }
+
+function wireBell() {
+    var bell = $("bz-bell"); if (!bell) return; bell.style.display = "";
+    var badge = $("bz-bell-n");
+    function paint(n, m) {
+      var t = (n || 0) + (m || 0); if (!badge) return;
+      if (t > 0) { badge.textContent = t > 99 ? "99+" : String(t); badge.style.cssText = "display:block;position:absolute;top:2px;right:0;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#D93025;color:#fff;font:700 10px/16px system-ui;text-align:center;font-style:normal"; }
+      else badge.style.display = "none";
+    }
+    var cache = null; try { cache = JSON.parse(sessionStorage.getItem("bz_bell") || "null"); } catch (e) { /* ignore */ }
+    if (cache && Date.now() - cache.t < 120000) { paint(cache.n, cache.m); return; }
+    fetch("/api/notify/badge", { credentials: "include" }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.ok) return;
+      try { sessionStorage.setItem("bz_bell", JSON.stringify({ t: Date.now(), n: d.n, m: d.m })); } catch (e) { /* ignore */ }
+      paint(d.n, d.m);
+    }).catch(function () { /* the bell just stays quiet */ });
   }
 
   function wireAccount() {
@@ -206,3 +225,4 @@ if (profiles.length) menu.appendChild(el("a", { href: profiles.length > 1 ? "/st
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 })();
+
