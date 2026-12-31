@@ -158,6 +158,9 @@ export const SETTING_DEFS = {
   notify_breaker_minutes:{ def: "30", type: "int", min: 1, max: 1440, group: "Alerts & messages", label: "Minutes a failing channel stays paused" },
   notify_inbox_days:    { def: "90", type: "int", min: 7, max: 730, group: "Alerts & messages", label: "Days personal messages (payments, plan, earnings) stay in a person's inbox" },
   notify_failed_keep_days:{ def: "14", type: "int", min: 1, max: 180, group: "Alerts & messages", label: "Days failed-alert records are kept on the admin page" },
+  perf_reports_enabled: { def: "1", type: "bool", group: "Performance & reports", label: "Send weekly and monthly reports to brand owners" },
+  perf_reports_per_run: { def: "2", type: "int", min: 1, max: 500, group: "Performance & reports", label: "Brands reported on in one night's run (Workers Free: keep 2; Workers Paid: raise to 50 or more)" },
+  coach_week_days:      { def: "7", type: "int", min: 1, max: 60, group: "Performance & reports", label: "Days a brand keeps seeing the same piece of advice (one action a week, so nobody is nagged)" },
   legacy_ends_at:       { def: "", type: "date", group: "Old one-time plans", label: "End date for old one-time plans (empty = they keep them for good)" }
 };
 
