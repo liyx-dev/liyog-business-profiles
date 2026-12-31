@@ -1,9 +1,9 @@
 /* =====================================================================
-   BIZIPLEX — notify-ui.js  (Round 12B)   window.LiyogNotify
-     afterJoin(brandId, name)   right after someone joins a Circle: "How should we tell you?"
-     enablePush()               asks the phone for permission and saves it
-     mountUpdates(el)           the /updates page: News (feed), Messages (inbox), Alerts (settings)
-   Words are plain on purpose: a market woman must understand every line in a few seconds.
+   BIZIPLEX — notify-ui.js  (Round 12B, rebuilt)   window.LiyogNotify
+     afterJoin(brandId, name)        right after someone joins a Circle: "How should we tell you?"
+     enablePush()                    asks THIS phone for permission and saves it
+     mountUpdates(el, {embedded,tab}) News / Messages / Alerts (the /updates page, and inside the Studio)
+   Plain words on purpose. Every button shows what happened in the SAME place, never somewhere hidden.
    ===================================================================== */
 (function () {
   "use strict";
@@ -12,36 +12,51 @@
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function api(method, path, body) {
     return fetch(BASE + path, { method: method, credentials: "include", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d._status = r.status; return d; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d._status = r.status; return d; }); })
+      .catch(function () { return { _status: 0, error: "No internet right now." }; });
   }
-  function toast(msg, bad) { var t = document.createElement("div"); t.className = "bz-fl-toast" + (bad ? " is-error" : ""); t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.classList.add("is-out"); setTimeout(function () { t.remove(); }, 300); }, 3200); }
   var tzMin = function () { return -new Date().getTimezoneOffset(); };
   var cfgP = null;
   function getConfig() { return cfgP || (cfgP = fetch(BASE + "/api/notify/config").then(function (r) { return r.json(); }).catch(function () { return { enabled: false }; })); }
+  function say(el, msg, kind) { if (!el) return; el.textContent = msg || ""; el.className = "bz-nt-status" + (kind ? " is-" + kind : ""); el.hidden = !msg; }
 
-  /* ---------- phone alerts ---------- */
+  /* ---------- this phone ---------- */
   function pushSupported() { return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; }
   function isIos() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
-  function keyBytes(b64) { var s = (b64 + "====".slice(b64.length % 4)).replace(/-/g, "+").replace(/_/g, "/"), raw = atob(s), a = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) a[i] = raw.charCodeAt(i); return a; }
+  function keyBytes(b64) { var s = b64.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; var raw = atob(s), a = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) a[i] = raw.charCodeAt(i); return a; }
+  /** What THIS phone really has right now (not just what the server remembers). */
+  function deviceState() {
+    if (!pushSupported()) return Promise.resolve({ supported: false, perm: "none", subscribed: false });
+    return navigator.serviceWorker.getRegistration("/").then(function (reg) { return reg ? reg.pushManager.getSubscription() : null; })
+      .then(function (sub) { return { supported: true, perm: Notification.permission, subscribed: !!sub }; }).catch(function () { return { supported: true, perm: Notification.permission, subscribed: false }; });
+  }
   function enablePush() {
     return getConfig().then(function (cfg) {
-      if (!pushSupported() || !cfg.push || !cfg.push.enabled) return { ok: false, why: "unsupported" };
+      if (!pushSupported()) return { ok: false, why: "unsupported", msg: isIos() ? 'On iPhone, first tap Share, then "Add to Home Screen", then open BiziPlex from your home screen and try again.' : "This browser can't show alerts. Please try Chrome or Firefox." };
+      if (!cfg.push || !cfg.push.enabled) return { ok: false, why: "off", msg: "Phone alerts are not switched on yet. Please try again later." };
+      if (Notification.permission === "denied") return { ok: false, why: "denied", msg: "Alerts are blocked for BiziPlex in this browser. Tap the lock icon next to the web address, open Notifications, choose Allow, then come back and tap again." };
       return Notification.requestPermission().then(function (perm) {
-        if (perm !== "granted") return { ok: false, why: "denied" };
+        if (perm !== "granted") return { ok: false, why: "denied", msg: "You didn't allow alerts. Tap the button again and choose Allow when your phone asks." };
         return navigator.serviceWorker.register("/sw.js").then(function () { return navigator.serviceWorker.ready; }).then(function (reg) {
           return reg.pushManager.getSubscription().then(function (sub) { return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(cfg.push.publicKey) }); });
         }).then(function (sub) { return api("POST", "/api/notify/push/subscribe", { subscription: sub.toJSON(), tz_min: tzMin() }); })
-          .then(function (d) { return d.success ? { ok: true } : { ok: false, why: "server", msg: d.error }; });
+          .then(function (d) { return d.success ? { ok: true } : { ok: false, why: "server", msg: d.error || (d._status === 401 ? "Please sign in first." : "Our server couldn't save this phone. Please try again.") }; });
       });
-    }).catch(function () { return { ok: false, why: "error" }; });
+    }).catch(function (e) { if (window.console) console.error("enablePush", e); return { ok: false, why: "error", msg: "Something stopped us (" + String((e && e.message) || e).slice(0, 80) + "). Please try again." }; });
   }
-  function startTelegram() {
+  /** Telegram: one tap to get a personal link, then a real link to press (phones block pop-ups opened after waiting). */
+  function startTelegram(slot, onDone, statusEl) {
+    say(statusEl, "Getting your Telegram link…");
     return api("POST", "/api/notify/telegram/code").then(function (d) {
-      if (!d.link) return { ok: false, msg: d.error };
-      window.open(d.link, "_blank", "noopener");
-      return new Promise(function (resolve) {
-        var n = 0, iv = setInterval(function () { n++; api("GET", "/api/notify/me").then(function (m) { if (m.channels && m.channels.telegram) { clearInterval(iv); resolve({ ok: true }); } else if (n > 30) { clearInterval(iv); resolve({ ok: false, msg: "We didn't see you press Start. You can try again any time in Alerts." }); } }); }, 3000);
-      });
+      if (!d.link) { say(statusEl, d.error || "Telegram isn't ready yet. Please try again later.", "bad"); onDone(false); return; }
+      slot.innerHTML = '<a class="bz-nt-btn bz-nt-btn-tg" href="' + esc(d.link) + '" target="_blank" rel="noopener">1. Open Telegram</a><p class="bz-nt-muted" style="margin:8px 0 0">2. Press <b>START</b> in Telegram. 3. Come back here. We will notice by ourselves.</p>';
+      say(statusEl, "Waiting for you to press START in Telegram…");
+      var n = 0, iv = setInterval(function () {
+        n++; api("GET", "/api/notify/me").then(function (m) {
+          if (m.channels && m.channels.telegram) { clearInterval(iv); onDone(true); }
+          else if (n > 60) { clearInterval(iv); say(statusEl, "We didn't see you press START. Tap Connect to try again.", "bad"); onDone(false); }
+        });
+      }, 3000);
     });
   }
 
@@ -52,7 +67,7 @@
     closeSheet(); sheet = document.createElement("div"); sheet.className = "bz-fl-sheet"; sheet.setAttribute("role", "dialog"); sheet.setAttribute("aria-modal", "true");
     sheet.innerHTML = '<div class="bz-fl-card"><button type="button" class="bz-fl-x" aria-label="Close">✕</button>' + html + "</div>";
     (document.querySelector(".lp-root") || document.body).appendChild(sheet); document.body.style.overflow = "hidden";
-    sheet.addEventListener("click", function (e) { if (e.target === sheet || e.target.closest(".bz-fl-x")) { closeSheet(); } });
+    sheet.addEventListener("click", function (e) { if (e.target === sheet || e.target.closest(".bz-fl-x")) closeSheet(); });
     return sheet;
   }
   function afterJoin(brandId, name) {
@@ -60,27 +75,26 @@
     if (Date.now() - last < 14 * 86400000) return;
     getConfig().then(function (cfg) {
       if (!cfg.enabled) return;
-      var canPush = pushSupported() && cfg.push && cfg.push.enabled, canTg = cfg.telegram && cfg.telegram.enabled, canMail = cfg.email && cfg.email.enabled;
+      var canPush = (pushSupported() || isIos()) && cfg.push && cfg.push.enabled, canTg = cfg.telegram && cfg.telegram.enabled, canMail = cfg.email && cfg.email.enabled;
       if (!canPush && !canTg && !canMail) return;
       api("GET", "/api/notify/me").then(function (me) {
         if (!me.ok) return;
-        var p = me.prefs || {}; if (p.push_on || p.telegram_on || p.email_on) return;      // already set up: don't ask again
-        var s = openSheet('<div class="bz-fl-ic is-on">🔔</div><h3>Never miss ' + esc(name || "their") + ' news</h3><p class="bz-fl-sub">Choose how you want to hear. Only real news, never spam. Change it any time.</p><div id="bz-nt-opts"></div>' +
-          (isIos() && !pushSupported() ? '<p class="bz-nt-hint">On iPhone: tap Share, then "Add to Home Screen", then open BiziPlex from there to get phone alerts.</p>' : "") + '<button type="button" class="bz-nt-later" id="bz-nt-later">Not now</button>');
-        var o = s.querySelector("#bz-nt-opts");
-        function row(id, ic, t, sub) { return '<button type="button" class="bz-nt-opt" id="' + id + '"><span class="bz-nt-oi">' + ic + '</span><span><b>' + t + "</b><small>" + sub + "</small></span></button>"; }
-        o.innerHTML = (canPush ? row("bz-nt-push", "📱", "Alert this phone", "A small pop-up when there's news") : "") + (canTg ? row("bz-nt-tg", "✈️", "Telegram", "Tap once, then press Start") : "") + (canMail ? row("bz-nt-mail", "✉️", "Email me", me.channels && me.channels.email ? "To " + esc(me.channels.email) : "To your Google email") : "");
-        function done(msg) { try { localStorage.setItem("bz_nt_ask", String(Date.now())); } catch (e) {} o.innerHTML = '<p class="bz-nt-ok">✓ ' + esc(msg) + "</p>"; setTimeout(closeSheet, 1800); }
+        var p = me.prefs || {}; if (p.push_on || p.telegram_on || p.email_on) return;
+        var s = openSheet('<div class="bz-fl-ic is-on">🔔</div><h3>Never miss ' + esc(name || "their") + ' news</h3><p class="bz-fl-sub">Choose how you want to hear. Only real news, never spam. You can change this any time.</p><div id="bz-nt-opts"></div><p class="bz-nt-status" id="bz-nt-st" hidden></p><button type="button" class="bz-nt-later" id="bz-nt-later">Not now</button>');
+        var o = s.querySelector("#bz-nt-opts"), st = s.querySelector("#bz-nt-st");
+        function row(id, ic, t, sub) { return '<button type="button" class="bz-nt-opt" id="' + id + '"><span class="bz-nt-oi">' + ic + "</span><span><b>" + t + "</b><small>" + sub + "</small></span></button>"; }
+        o.innerHTML = (canPush ? row("bz-nt-push", "📱", "Alert this phone", "A small pop-up when there's news") : "") + (canTg ? row("bz-nt-tg", "✈️", "Telegram", "Free. Tap, then press START") : "") + (canMail ? row("bz-nt-mail", "✉️", "Email me", me.channels && me.channels.email ? "To " + esc(me.channels.email) : "To your account email") : "");
+        function done(msg) { try { localStorage.setItem("bz_nt_ask", String(Date.now())); } catch (e) {} o.innerHTML = '<p class="bz-nt-ok">✓ ' + esc(msg) + "</p>"; say(st, ""); setTimeout(closeSheet, 2200); }
         var b;
-        if ((b = s.querySelector("#bz-nt-push"))) b.addEventListener("click", function () { b.disabled = true; enablePush().then(function (r) { if (r.ok) done("Done. This phone will get alerts."); else { b.disabled = false; toast(r.why === "denied" ? "Alerts are blocked in your browser settings." : "We couldn't turn on alerts here.", true); } }); });
-        if ((b = s.querySelector("#bz-nt-tg"))) b.addEventListener("click", function () { b.disabled = true; b.querySelector("small").textContent = "Waiting for you to press Start in Telegram…"; startTelegram().then(function (r) { if (r.ok) done("Telegram connected."); else { b.disabled = false; b.querySelector("small").textContent = "Tap once, then press Start"; if (r.msg) toast(r.msg, true); } }); });
-        if ((b = s.querySelector("#bz-nt-mail"))) b.addEventListener("click", function () { b.disabled = true; api("POST", "/api/notify/prefs", { email_on: 1, tz_min: tzMin() }).then(function (d) { if (d.success) done("We'll email you."); else { b.disabled = false; toast("Couldn't save that. Try again.", true); } }); });
+        if ((b = s.querySelector("#bz-nt-push"))) b.addEventListener("click", function () { b.disabled = true; say(st, "Your phone will ask: Allow notifications? Please tap Allow."); enablePush().then(function (r) { if (r.ok) done("Done. This phone will get alerts."); else { b.disabled = false; say(st, r.msg, "bad"); } }); });
+        if ((b = s.querySelector("#bz-nt-tg"))) b.addEventListener("click", function () { b.disabled = true; startTelegram(b.parentNode.insertBefore(document.createElement("div"), b.nextSibling), function (ok) { if (ok) done("Telegram connected."); else b.disabled = false; }, st); b.hidden = true; });
+        if ((b = s.querySelector("#bz-nt-mail"))) b.addEventListener("click", function () { b.disabled = true; say(st, "Saving…"); api("POST", "/api/notify/prefs", { email_on: 1, tz_min: tzMin() }).then(function (d) { if (d.success) done("We'll email you."); else { b.disabled = false; say(st, d.error || "Couldn't save that. Try again.", "bad"); } }); });
         s.querySelector("#bz-nt-later").addEventListener("click", function () { try { localStorage.setItem("bz_nt_ask", String(Date.now())); } catch (e) {} closeSheet(); });
       });
     });
   }
 
-  /* ---------- the Updates page ---------- */
+  /* ---------- News / Messages / Alerts ---------- */
   function ago(sql) { var t = new Date(String(sql || "").replace(" ", "T") + "Z").getTime(); if (!t) return ""; var m = Math.max(1, Math.round((Date.now() - t) / 60000)); if (m < 60) return m + " min ago"; var h = Math.round(m / 60); if (h < 24) return h + " hour" + (h === 1 ? "" : "s") + " ago"; var d = Math.round(h / 24); return d === 1 ? "yesterday" : d + " days ago"; }
   function hourLabel(h) { return (h % 12 === 0 ? 12 : h % 12) + (h < 12 ? " AM" : " PM"); }
   function hourOptions(sel) { var o = ""; for (var h = 0; h < 24; h++) o += '<option value="' + h + '"' + (h === sel ? " selected" : "") + ">" + hourLabel(h) + "</option>"; return o; }
@@ -91,36 +105,46 @@
       var s = document.createElement("script"); s.src = BASE + "/auth-ui.js"; s.onload = resolve; s.onerror = reject; document.head.appendChild(s);
     }).then(function () { return window.LiyogAuth.init(); });
   }
+  function toast(msg, bad) { var t = document.createElement("div"); t.className = "bz-fl-toast" + (bad ? " is-error" : ""); t.style.zIndex = 2147483000; t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.classList.add("is-out"); setTimeout(function () { t.remove(); }, 300); }, 3200); }
 
-  function mountUpdates(root) {
-    var TAB = (location.hash || "").replace("#", "") || "news", ME = null;
-    root.className += " bz-nt-page";
+  function mountUpdates(root, opts) {
+    opts = opts || {};
+    var TAB = opts.tab || ((location.hash || "").replace("#", "")) || "news", ME = null, alive = true;
+    if (!/(news|messages|alerts)/.test(TAB)) TAB = "news";
+    root.className += " bz-nt-page" + (opts.embedded ? " is-embedded" : "");
+    var INTRO = { news: "New items and messages from the brands you follow.", messages: "Receipts, plan reminders, earnings and your reports.", alerts: "How, and when, BiziPlex tells you." };
     function shell() {
-      var unreadMsg = ME ? ME.unreadInbox : 0, unreadNews = ME ? ME.unreadFeed : 0;
-      root.innerHTML = '<h1 class="bz-nt-h1">Your updates</h1><div class="bz-nt-tabs" role="tablist">' + [["news", "News", unreadNews], ["messages", "Messages", unreadMsg], ["alerts", "Alerts", 0]].map(function (t) { return '<button type="button" role="tab" data-t="' + t[0] + '" class="' + (TAB === t[0] ? "on" : "") + '">' + t[1] + (t[2] ? '<i class="bz-nt-dot">' + (t[2] > 99 ? "99+" : t[2]) + "</i>" : "") + "</button>"; }).join("") + '</div><div id="bz-nt-body"></div>';
-      [].forEach.call(root.querySelectorAll(".bz-nt-tabs button"), function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; history.replaceState(null, "", "#" + TAB); shell(); }); });
-      ({ news: news, messages: messages, alerts: alerts })[TAB] ? ({ news: news, messages: messages, alerts: alerts })[TAB](root.querySelector("#bz-nt-body")) : news(root.querySelector("#bz-nt-body"));
+      var counts = { news: ME ? ME.unreadFeed : 0, messages: ME ? ME.unreadInbox : 0, alerts: 0 };
+      root.innerHTML = (opts.embedded ? "" : '<h1 class="bz-nt-h1">Your updates</h1>') + '<div class="bz-nt-tabs" role="tablist">' + [["news", "News"], ["messages", "Messages"], ["alerts", "Alerts"]].map(function (t) { return '<button type="button" role="tab" data-t="' + t[0] + '" class="' + (TAB === t[0] ? "on" : "") + '">' + t[1] + (counts[t[0]] ? '<i class="bz-nt-dot">' + (counts[t[0]] > 99 ? "99+" : counts[t[0]]) + "</i>" : "") + "</button>"; }).join("") + '</div><p class="bz-nt-intro">' + INTRO[TAB] + '</p><div id="bz-nt-body"></div>';
+      [].forEach.call(root.querySelectorAll(".bz-nt-tabs button"), function (b) { b.addEventListener("click", function () { TAB = b.dataset.t; if (!opts.embedded) history.replaceState(null, "", "#" + TAB); shell(); }); });
+      var body = root.querySelector("#bz-nt-body"); ({ news: news, messages: messages, alerts: alerts })[TAB](body);
     }
+    function problem(msg) { root.innerHTML = '<div class="bz-nt-card bz-nt-empty"><div class="bz-nt-big">📡</div><b>' + esc(msg) + '</b><p>Check your internet and try again.</p><button type="button" class="bz-nt-btn" id="bz-nt-retry">Try again</button></div>'; root.querySelector("#bz-nt-retry").addEventListener("click", start); }
     function signIn() {
-      root.innerHTML = '<h1 class="bz-nt-h1">Your updates</h1><div class="bz-nt-card"><p>Sign in to see news from the brands you follow and to choose how you hear from them.</p><div id="bz-nt-si"></div></div>';
-      loadAuth().then(function () { window.LiyogAuth.renderSignInButton(root.querySelector("#bz-nt-si"), function () { start(); }); }).catch(function () { root.querySelector("#bz-nt-si").innerHTML = "<p>Sign-in couldn't load. Please refresh.</p>"; });
+      root.innerHTML = (opts.embedded ? "" : '<h1 class="bz-nt-h1">Your updates</h1>') + '<div class="bz-nt-card"><p>Sign in to see news from the brands you follow and to choose how you hear from them.</p><div id="bz-nt-si"></div></div>';
+      loadAuth().then(function () { window.LiyogAuth.renderSignInButton(root.querySelector("#bz-nt-si"), function () { start(); }); }).catch(function () { var x = root.querySelector("#bz-nt-si"); if (x) x.innerHTML = "<p>Sign-in couldn't load. Please refresh the page.</p>"; });
     }
-    function start() { api("GET", "/api/notify/me").then(function (d) { if (d._status === 401) return signIn(); if (!d.ok) { root.innerHTML = '<div class="bz-nt-card">Something went wrong. Please refresh.</div>'; return; } ME = d; shell(); }); }
+    function start() {
+      root.innerHTML = '<p class="bz-nt-muted" style="padding:20px">Loading…</p>';
+      var slow = setTimeout(function () { if (alive && /Loading/.test(root.textContent) && root.children.length === 1) problem("This is taking too long."); }, 12000);
+      api("GET", "/api/notify/me").then(function (d) { clearTimeout(slow); if (d._status === 401) return signIn(); if (!d.ok) return problem("We couldn't load your updates."); ME = d; shell(); });
+    }
 
     function news(el) {
       var offset = 0; el.innerHTML = '<div id="bz-nt-list"><p class="bz-nt-muted">Loading…</p></div><div id="bz-nt-more"></div>';
       function load() {
         api("GET", "/api/notify/feed?offset=" + offset).then(function (d) {
-          var list = el.querySelector("#bz-nt-list"); if (offset === 0) list.innerHTML = "";
-          if (!d.items || (!d.items.length && offset === 0)) { list.innerHTML = '<div class="bz-nt-card bz-nt-empty"><div class="bz-nt-big">📰</div><b>Nothing here yet</b><p>When you join a brand\'s Circle, its new items show up here, even if alerts are off.</p><a class="bz-nt-btn" href="/explore">Find brands</a></div>'; return; }
+          var list = el.querySelector("#bz-nt-list"); if (!list) return; if (offset === 0) list.innerHTML = "";
+          if (d._status && d._status !== 200) { list.innerHTML = '<p class="bz-nt-muted">Couldn\'t load. Please try again.</p>'; return; }
+          if (!d.items || (!d.items.length && offset === 0)) { list.innerHTML = '<div class="bz-nt-card bz-nt-empty"><div class="bz-nt-big">📰</div><b>Nothing here yet</b><p>Join a brand\'s Circle and its new items and messages show up here, even if you turn alerts off.</p><a class="bz-nt-btn" href="/explore">Find brands to follow</a></div>'; return; }
           list.insertAdjacentHTML("beforeend", d.items.map(function (e) {
-            var isNew = !d.seenAt || e.created_at > d.seenAt;
+            var isNew = !d.seenAt || e.created_at > d.seenAt, note = e.kind === "note";
             return '<a class="bz-nt-item' + (isNew ? " is-new" : "") + '" href="' + esc(e.url || "/b/" + e.slug) + '">' + (e.logo_url ? '<img class="bz-nt-logo" src="' + esc(e.logo_url) + '" alt="" loading="lazy">' : '<span class="bz-nt-logo bz-nt-logo-ph">' + esc((e.brand || "?").charAt(0)) + "</span>") +
-              '<span class="bz-nt-t"><b>' + esc(e.brand) + "</b><span>" + esc(e.body || e.title) + "</span><small>" + ago(e.created_at) + "</small></span>" + (e.image_url ? '<img class="bz-nt-thumb" src="' + esc(e.image_url) + '" alt="" loading="lazy">' : "") + "</a>";
+              '<span class="bz-nt-t"><b>' + esc(e.brand) + (note ? ' <em class="bz-nt-tag">Message</em>' : ' <em class="bz-nt-tag bz-nt-tag-new">New item</em>') + "</b><span>" + esc(e.body || e.title) + "</span><small>" + ago(e.created_at) + "</small></span>" + (e.image_url ? '<img class="bz-nt-thumb" src="' + esc(e.image_url) + '" alt="" loading="lazy">' : "") + "</a>";
           }).join(""));
           var more = el.querySelector("#bz-nt-more"); more.innerHTML = d.next != null ? '<button type="button" class="bz-nt-btn bz-nt-btn-ghost" id="bz-nt-mb">Show more</button>' : "";
           if (d.next != null) more.querySelector("button").addEventListener("click", function () { offset = d.next; load(); });
-          if (offset === 0) setTimeout(function () { api("POST", "/api/notify/feed/seen"); }, 1500);
+          if (offset === 0) setTimeout(function () { api("POST", "/api/notify/feed/seen").then(function () { try { sessionStorage.removeItem("bz_bell"); } catch (e) {} if (ME) { ME.unreadFeed = 0; if (opts.onUnread) opts.onUnread(ME); } }); }, 1500);
         });
       }
       load();
@@ -128,40 +152,48 @@
     function messages(el) {
       el.innerHTML = '<p class="bz-nt-muted">Loading…</p>';
       api("GET", "/api/notify/inbox").then(function (d) {
-        if (!d.items || !d.items.length) { el.innerHTML = '<div class="bz-nt-card bz-nt-empty"><div class="bz-nt-big">✉️</div><b>No messages</b><p>Payment receipts, plan reminders and earnings appear here.</p></div>'; return; }
+        if (!d.items || !d.items.length) { el.innerHTML = '<div class="bz-nt-card bz-nt-empty"><div class="bz-nt-big">✉️</div><b>No messages yet</b><p>Payment receipts, plan reminders, earnings and your weekly report will appear here.</p></div>'; return; }
         el.innerHTML = d.items.map(function (m) { return '<' + (m.url ? 'a href="' + esc(m.url) + '"' : "div") + ' class="bz-nt-item' + (m.read_at ? "" : " is-new") + '"><span class="bz-nt-logo bz-nt-logo-ph">✉</span><span class="bz-nt-t"><b>' + esc(m.title) + "</b><span>" + esc(m.body || "") + "</span><small>" + ago(m.created_at) + "</small></span></" + (m.url ? "a" : "div") + ">"; }).join("");
-        api("POST", "/api/notify/inbox/read");
+        api("POST", "/api/notify/inbox/read").then(function () { try { sessionStorage.removeItem("bz_bell"); } catch (e) {} if (ME) { ME.unreadInbox = 0; if (opts.onUnread) opts.onUnread(ME); } });
       });
     }
     function alerts(el) {
-      Promise.all([api("GET", "/api/notify/me"), getConfig(), api("GET", "/api/notify/brands")]).then(function (r) {
-        var me = r[0], cfg = r[1], br = r[2].brands || [], p = me.prefs || {}, ch = me.channels || {}, cap = (me.platform && me.platform.dailyCap) || 0;
+      el.innerHTML = '<p class="bz-nt-muted">Loading…</p>';
+      Promise.all([api("GET", "/api/notify/me"), getConfig(), api("GET", "/api/notify/brands"), deviceState()]).then(function (r) {
+        var me = r[0], cfg = r[1], br = r[2].brands || [], dev = r[3], p = me.prefs || {}, ch = me.channels || {}, cap = (me.platform && me.platform.dailyCap) || 0;
         function save(patch, msg) { patch.tz_min = tzMin(); return api("POST", "/api/notify/prefs", patch).then(function (d) { toast(d.success ? (msg || "Saved") : (d.error || "Couldn't save"), !d.success); return d; }); }
         function sw(id, on, label, sub) { return '<label class="bz-nt-sw"><span><b>' + label + "</b><small>" + sub + '</small></span><input type="checkbox" id="' + id + '"' + (on ? " checked" : "") + '><i aria-hidden="true"></i></label>'; }
-        var canPush = pushSupported() && cfg.push && cfg.push.enabled;
-        var capOpts = '<option value="0">' + (cap ? "Up to " + cap + " a day (BiziPlex's usual)" : "No limit") + "</option>"; [1, 2, 3, 5, 10].forEach(function (n) { if (!cap || n <= cap) capOpts += '<option value="' + n + '"' + (Number(p.daily_max) === n ? " selected" : "") + ">Up to " + n + " a day</option>"; });
-        el.innerHTML = '<div class="bz-nt-card"><h3>How should we tell you?</h3>' +
-          (cfg.push && cfg.push.enabled ? (canPush ? sw("al-push", p.push_on && ch.phones > 0, "📱 This phone", ch.phones > 0 ? "A pop-up when there's news (" + ch.phones + " phone" + (ch.phones === 1 ? "" : "s") + ")" : "Tap to allow pop-ups on this phone") : '<div class="bz-nt-row"><span><b>📱 This phone</b><small>' + (isIos() ? 'On iPhone: tap Share, then "Add to Home Screen", and open BiziPlex from there.' : "This browser can't show alerts.") + "</small></span></div>") : "") +
-          (cfg.telegram && cfg.telegram.enabled ? (ch.telegram ? sw("al-tg", p.telegram_on, "✈️ Telegram", "Connected") : '<div class="bz-nt-row"><span><b>✈️ Telegram</b><small>Free. Tap, then press Start in Telegram.</small></span><button type="button" class="bz-nt-btn" id="al-tgc">Connect</button></div>') : "") +
-          (cfg.email && cfg.email.enabled ? sw("al-mail", p.email_on, "✉️ Email", ch.email ? "To " + esc(ch.email) : "To your account email") : "") +
-          (!(cfg.push && cfg.push.enabled) && !(cfg.telegram && cfg.telegram.enabled) && !(cfg.email && cfg.email.enabled) ? '<p class="bz-nt-muted">Alerts are not switched on yet. Your news still shows in the News tab.</p>' : "") + "</div>" +
-          '<div class="bz-nt-card"><h3>Quiet time</h3><p class="bz-nt-muted">We won\'t alert you during these hours. Important account messages are the only exception.</p><div class="bz-nt-quiet"><select id="al-qf" aria-label="From">' + hourOptions(p.quiet_from) + '</select><span>to</span><select id="al-qt" aria-label="Until">' + hourOptions(p.quiet_to) + "</select></div></div>" +
-          '<div class="bz-nt-card"><h3>How many alerts a day?</h3><p class="bz-nt-muted">All brands together. Never more than this.</p><select id="al-cap">' + capOpts + "</select>" + sw("al-pause", p.paused, "Pause all alerts", "Your News tab keeps working") + "</div>" +
-          '<div class="bz-nt-card"><h3>Your brands</h3>' + (br.length ? br.map(function (b) { return '<label class="bz-nt-sw"><span><b>' + esc(b.name) + '</b><small>' + (b.muted ? "Alerts off" : "Alerts on") + '</small></span><input type="checkbox" data-b="' + esc(b.id) + '"' + (b.muted ? "" : " checked") + "><i aria-hidden=\"true\"></i></label>"; }).join("") : '<p class="bz-nt-muted">You haven\'t joined any Circle yet.</p>') + "</div>";
+        function testBtn(c) { return '<button type="button" class="bz-nt-btn bz-nt-btn-ghost bz-nt-test" data-c="' + c + '">Send me a test</button>'; }
+        var phoneOn = cfg.push && cfg.push.enabled, tgOn = cfg.telegram && cfg.telegram.enabled, mailOn = cfg.email && cfg.email.enabled;
+        var phoneHtml = !phoneOn ? "" : '<div class="bz-nt-chan"><div class="bz-nt-chan-h"><span class="bz-nt-oi">📱</span><span><b>This phone</b><small>' + (dev.subscribed && p.push_on ? "On. A pop-up when there's news." : dev.supported ? "Not on yet." : "This browser can't show alerts.") + '</small></span></div>' +
+          (dev.supported ? (dev.subscribed && p.push_on ? sw("al-push", true, "Phone alerts", "Switch off to stop pop-ups") + testBtn("push") : '<button type="button" class="bz-nt-btn" id="al-pushon">Turn on for this phone</button>') : '<p class="bz-nt-muted">' + (isIos() ? 'On iPhone: tap Share, then "Add to Home Screen", and open BiziPlex from there.' : "Please use Chrome or Firefox.") + "</p>") + '<p class="bz-nt-status" id="st-push" hidden></p></div>';
+        var tgHtml = !tgOn ? "" : '<div class="bz-nt-chan"><div class="bz-nt-chan-h"><span class="bz-nt-oi">✈️</span><span><b>Telegram</b><small>' + (ch.telegram ? "Connected." : "Free. Messages arrive in your Telegram.") + "</small></span></div>" +
+          (ch.telegram ? sw("al-tg", p.telegram_on, "Telegram alerts", "Switch off to pause") + testBtn("telegram") + '<button type="button" class="bz-nt-link" id="al-tgx">Disconnect Telegram</button>' : '<div id="al-tgslot"><button type="button" class="bz-nt-btn" id="al-tgc">Connect Telegram</button></div>') + '<p class="bz-nt-status" id="st-telegram" hidden></p></div>';
+        var mailHtml = !mailOn ? "" : '<div class="bz-nt-chan"><div class="bz-nt-chan-h"><span class="bz-nt-oi">✉️</span><span><b>Email</b><small>' + (ch.email ? "To " + esc(ch.email) : "To your account email") + "</small></span></div>" + sw("al-mail", p.email_on, "Email updates", "Every email has a Stop link") + (p.email_on ? testBtn("email") : "") + '<p class="bz-nt-status" id="st-email" hidden></p></div>';
+        var capOpts = '<option value="0">' + (cap ? "Up to " + cap + " a day (our usual)" : "No limit") + "</option>"; [1, 2, 3, 5, 10].forEach(function (n) { if (!cap || n <= cap) capOpts += '<option value="' + n + '"' + (Number(p.daily_max) === n ? " selected" : "") + ">Up to " + n + " a day</option>"; });
+        el.innerHTML = '<div class="bz-nt-card"><h3>Where should we tell you?</h3>' + (phoneHtml + tgHtml + mailHtml || '<p class="bz-nt-muted">Alerts are not switched on yet. Your News tab still shows everything.</p>') + "</div>" +
+          '<div class="bz-nt-card"><h3>Quiet time</h3><p class="bz-nt-muted">No alerts during these hours. Only important account messages can break this rule.</p><div class="bz-nt-quiet"><select id="al-qf" aria-label="From">' + hourOptions(p.quiet_from) + '</select><span>to</span><select id="al-qt" aria-label="Until">' + hourOptions(p.quiet_to) + "</select></div></div>" +
+          '<div class="bz-nt-card"><h3>How many alerts a day?</h3><p class="bz-nt-muted">From all brands together. Never more than this.</p><select id="al-cap">' + capOpts + "</select>" + sw("al-pause", p.paused, "Pause everything", "Your News tab keeps working") + "</div>" +
+          '<div class="bz-nt-card"><h3>Brands I follow</h3><p class="bz-nt-muted">Switch a brand off to stop its alerts. You stay in its Circle and still see its news.</p>' + (br.length ? br.map(function (b) { return '<label class="bz-nt-sw"><span class="bz-nt-brand">' + (b.logo_url ? '<img src="' + esc(b.logo_url) + '" alt="">' : "") + "<span><b>" + esc(b.name) + '</b><small>' + (b.muted ? "Alerts off" : "Alerts on") + '</small></span></span><input type="checkbox" data-b="' + esc(b.id) + '"' + (b.muted ? "" : " checked") + "><i aria-hidden=\"true\"></i></label>"; }).join("") : '<p class="bz-nt-muted">You haven\'t joined any Circle yet. <a href="/explore">Find brands</a></p>') + "</div>";
         var g = function (id) { return el.querySelector("#" + id); };
-        if (g("al-push")) g("al-push").addEventListener("change", function () { var on = this.checked, me2 = this; if (on) { enablePush().then(function (r) { if (r.ok) toast("This phone will get alerts"); else { me2.checked = false; toast(r.why === "denied" ? "Alerts are blocked in your browser settings." : "We couldn't turn on alerts here.", true); } }); } else api("POST", "/api/notify/push/unsubscribe", {}).then(function () { toast("Phone alerts off"); }); });
-        if (g("al-tg")) g("al-tg").addEventListener("change", function () { var on = this.checked; if (on) save({ telegram_on: 1 }); else save({ telegram_on: 0 }); });
-        if (g("al-tgc")) g("al-tgc").addEventListener("click", function () { this.disabled = true; this.textContent = "Waiting…"; startTelegram().then(function (r) { toast(r.ok ? "Telegram connected" : (r.msg || "Not connected"), !r.ok); if (r.ok) alerts(el); }); });
-        if (g("al-mail")) g("al-mail").addEventListener("change", function () { save({ email_on: this.checked ? 1 : 0 }); });
+        function turnOnPhone(btn) { btn.disabled = true; say(g("st-push"), "Your phone will ask: Allow notifications? Please tap Allow."); enablePush().then(function (x) { if (x.ok) { toast("This phone will get alerts"); alerts(el); } else { btn.disabled = false; say(g("st-push"), x.msg, "bad"); } }); }
+        if (g("al-pushon")) g("al-pushon").addEventListener("click", function () { turnOnPhone(this); });
+        if (g("al-push")) g("al-push").addEventListener("change", function () { var on = this.checked; if (on) save({ push_on: 1 }); else api("POST", "/api/notify/push/unsubscribe", {}).then(function () { toast("Phone alerts off"); alerts(el); }); });
+        if (g("al-tg")) g("al-tg").addEventListener("change", function () { save({ telegram_on: this.checked ? 1 : 0 }); });
+        if (g("al-tgx")) g("al-tgx").addEventListener("click", function () { api("POST", "/api/notify/telegram/unlink").then(function () { toast("Telegram disconnected"); alerts(el); }); });
+        if (g("al-tgc")) g("al-tgc").addEventListener("click", function () { this.hidden = true; startTelegram(g("al-tgslot"), function (ok) { if (ok) { toast("Telegram connected"); alerts(el); } else if (g("al-tgc")) g("al-tgc").hidden = false; }, g("st-telegram")); });
+        if (g("al-mail")) g("al-mail").addEventListener("change", function () { save({ email_on: this.checked ? 1 : 0 }).then(function () { alerts(el); }); });
+        [].forEach.call(el.querySelectorAll(".bz-nt-test"), function (b) { b.addEventListener("click", function () { var c = b.dataset.c, st = g("st-" + c); b.disabled = true; say(st, "Sending a test…"); api("POST", "/api/notify/test", { channel: c }).then(function (d) { b.disabled = false; say(st, d.success ? "Sent! Check your " + (c === "push" ? "phone" : c === "telegram" ? "Telegram" : "email") + " now." : (d.message || d.error || "Not sent."), d.success ? "good" : "bad"); }); }); });
         g("al-qf").addEventListener("change", function () { save({ quiet_from: Number(this.value) }); }); g("al-qt").addEventListener("change", function () { save({ quiet_to: Number(this.value) }); });
         g("al-cap").addEventListener("change", function () { save({ daily_max: Number(this.value) }); }); g("al-pause").addEventListener("change", function () { save({ paused: this.checked ? 1 : 0 }, this.checked ? "All alerts paused" : "Alerts back on"); });
         [].forEach.call(el.querySelectorAll("[data-b]"), function (c) { c.addEventListener("change", function () { var s = c.closest(".bz-nt-sw").querySelector("small"); api("POST", "/api/notify/mute", { profile_id: c.dataset.b, muted: c.checked ? 0 : 1 }).then(function () { s.textContent = c.checked ? "Alerts on" : "Alerts off"; toast("Saved"); }); }); });
       });
     }
     start();
+    return { stop: function () { alive = false; } };
   }
 
   window.LiyogNotify = { afterJoin: afterJoin, enablePush: enablePush, mountUpdates: mountUpdates };
-  if (document.getElementById("bz-updates-root")) mountUpdates(document.getElementById("bz-updates-root"));
+  var auto = document.getElementById("bz-updates-root"); if (auto) mountUpdates(auto);
 })();
 
