@@ -26,6 +26,7 @@ export const JOBS = {
   follow_nightly:    { label: "Circle: recount and caps", everyHours: 24, when: "every night, 3:20 UTC", what: "Recounts every brand's Circle so the numbers never drift, and applies plan limits (who is reachable, who is waiting)." },
   steward_cleanup:   { label: "Steward clean-up", everyHours: 24, when: "every night, 3:20 UTC", what: "Trims this ledger, stamps deleted items, and frees photos of items deleted a long time ago." },
   notify_nightly:    { label: "Alerts: reminders, summaries, clean-up", everyHours: 24, when: "every night, 3:20 UTC", what: "Sends trial and plan ending reminders once, prepares 'what you missed' summaries, and removes old feed items and messages." },
+  report_nightly:    { label: "Weekly and monthly reports", everyHours: 24, when: "every night, 3:30 UTC", what: "Sends each brand owner a short report of visits, taps and new people (a few brands a night, spread over the week), with one tip." },
   notify_queue:      { label: "Alerts: sending", everyHours: 1, when: "every 5 minutes (reports once an hour when idle)", what: "Sends phone, Telegram and email alerts in small safe batches, retries failures, and waits for quiet hours to end." }
 };
 let RUNNERS = {};
