@@ -59,6 +59,7 @@ import { routeFollowApi, runFollowNightly } from "./lib/follow.js";
 import { routeStewardApi, runJob, runStewardCleanup, setJobRunners } from "./lib/steward.js";
 import NOTIFY_UI_JS from "./assets/notify-ui.txt";
 import { routeNotifyApi, runNotifyQueue, runNotifyNightly, onItemPublished, notifyFirstReview } from "./lib/notify.js";
+import { routePerfApi, bump, classifyReferrer, runReportsNightly } from "./lib/perf.js";
 import { updatesShellHtml } from "./lib/updates-page.js";
 
 const GOOGLE_CLIENT_ID = "339189715859-r0ieuulq2932t2s4paq0muvmj0mlkln1.apps.googleusercontent.com";
@@ -201,12 +202,15 @@ const JOB_FUNCS = {
   follow_nightly: (env) => runFollowNightly(env),
   steward_cleanup: (env) => runStewardCleanup(env),
   notify_nightly: (env) => runNotifyNightly(env),
-  notify_queue: (env) => runNotifyQueue(env)
+  notify_queue: (env) => runNotifyQueue(env),
+  report_nightly: (env) => runReportsNightly(env)
 };
+
 const JOB_GROUPS = {
   "0 3 * * *": ["logs_cleanup", "plan_nightly", "partner_nightly", "round11_nightly"],
   "10 3 * * *": ["reviews_archive", "review_insights", "product_insights", "catalogue_insights", "shop_maintenance"],
-  "20 3 * * *": ["follow_nightly", "steward_cleanup", "notify_nightly"],
+  "20 3 * * *": ["follow_nightly", "steward_cleanup"],
+  "30 3 * * *": ["notify_nightly", "report_nightly"],
   "*/5 * * * *": ["notify_queue"]
 };
 setJobRunners(JOB_FUNCS);
@@ -896,6 +900,7 @@ ctx.waitUntil(maybeCreditReferral(env, { ...results[0], ...updates }));
         `INSERT INTO inquiries (profile_id, sender_name, sender_contact, message)
          VALUES (?, ?, ?, ?)`
       ).bind(profile_id, sender_name.slice(0, 60), sender_contact.slice(0, 100), message.slice(0, 500)).run();
+ctx.waitUntil(bump(env, profile_id, { inquiries: 1 }));
 
       return jsonResponse({ success: true });
     }
@@ -987,6 +992,8 @@ const upd = await handleUpdateProduct(request, env, userId, productId);
 
 // serves /sw.js with phone-alert support
 { const notifyResponse = await routeNotifyApi(request, env, ctx, url); if (notifyResponse) return notifyResponse; }
+// For performance reports 
+{ const perfResponse = await routePerfApi(request, env, ctx, url); if (perfResponse) return perfResponse; }
 
 // Shop API
 { const shopResponse = await routeShopApi(request, env, ctx, url); if (shopResponse) return shopResponse; }
@@ -1737,7 +1744,7 @@ async function logProfileView(request, env, profile) {
     const ua = request.headers.get("User-Agent") || "unknown";
     const referrer = request.headers.get("Referer") || null;
     const viewerHash = await sha256(`${ip}:${ua}`);
-
+await bump(env, profile.id, { views: 1, ["v_" + classifyReferrer(referrer, url.hostname)]: 1 });
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO profile_views (profile_id, viewer_hash, referrer) VALUES (?, ?, ?)"
