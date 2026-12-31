@@ -264,6 +264,7 @@ async function recordView(env, productId) {
 
   await env.DB.prepare("UPDATE products SET view_count = view_count + 1 WHERE id = ?").bind(productId).run();
   await env.DB.prepare("INSERT INTO product_view_events (product_id) VALUES (?)").bind(productId).run();
+try { const { bump } = await import("./perf.js"); await bump(env, product.profile_id, { pviews: 1 }); } catch (e) { /* counting never blocks a view. Used for report performance*/ }
 
   return { success: true };
 }
