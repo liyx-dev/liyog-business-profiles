@@ -16,6 +16,7 @@ import { getSettings, getCatalog, tierOfPlan, sqlTime, parseSql, DAY } from "./p
 import { getProfileLimits } from "./plans.js";
 import { sendPush, generateVapidKeys, b64uEncode, b64uDecode } from "./webpush.js";
 import { sealToken, openToken } from "./crypto-box.js";
+import { checkText } from "./moderation.js";
 
 const te = new TextEncoder();
 const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json", "cache-control": "private, no-store", ...h } });
@@ -41,6 +42,9 @@ export const DEFAULT_TEMPLATES = {
   plan_ending:   { label: "A plan that does not renew by itself is about to end", title_tpl: "Your {plan} plan ends in {days} day(s)", body_tpl: "Renew now so nothing is hidden from your customers.", channels: "email,push,telegram", important: 1 },
   payment_ok:    { label: "A payment is received", title_tpl: "Payment received", body_tpl: "Thank you. Your {plan} plan is active until {until}.", channels: "email,push,telegram", important: 1 },
   earnings:      { label: "A BiziPartner earns", title_tpl: "You earned {amount}", body_tpl: "{brand} chose a paid plan. It becomes ready to cash out after the safety wait.", channels: "email,push,telegram", important: 1 },
+  brand_message: { label: "A brand sends a message to its Circle", title_tpl: "{brand}", body_tpl: "{text}", channels: "push,telegram,email", important: 0 },
+  report_weekly: { label: "Weekly report for a brand owner", title_tpl: "Your week on BiziPlex", body_tpl: "{views} visits, {taps} taps on WhatsApp or Call and {people} new people in your Circle. {tip}", channels: "email,push,telegram", important: 0 },
+  report_monthly:{ label: "Monthly report for a brand owner", title_tpl: "Your month on BiziPlex", body_tpl: "This month BiziPlex brought {brand} {views} visits, {taps} taps and {people} new people. {tip}", channels: "email,push,telegram", important: 0 },
   digest:        { label: "\"What you missed\" for people who have been away", title_tpl: "What you missed", body_tpl: "{count} new update(s) from brands in your Circle, including {brand}.", channels: "email,telegram,push", important: 0 }
 };
 let tplCache = { at: 0, rows: null };
@@ -303,7 +307,8 @@ async function processJob(ctx, job, cat) {
   let cursor = job.cursor, done = false, note = job.note || null;
   const channels = parseChannels(job.channels), important = !!job.important;
   let quota = null;
-  if (job.kind === "brand_event") {
+  const isBrand = job.kind !== "broadcast";
+  if (isBrand) {
     quota = await loadQuota(ctx, job.profile_id);
     if (!quota) { done = true; note = "This plan does not include alerts to followers (they still see it in their feed)."; }
     else ctx.usageProfile = job.profile_id;
@@ -313,7 +318,7 @@ async function processJob(ctx, job, cat) {
   while (!done && !stopNow(ctx)) {
     const size = Math.max(1, Math.min(40, ctx.maxSends - ctx.sends + 5));
     let page;
-    if (job.kind === "brand_event") {
+    if (isBrand) {
       ({ results: page } = await ctx.env.DB.prepare("SELECT f.id AS cur, f.user_id FROM follows f JOIN notify_prefs np ON np.user_id = f.user_id WHERE f.profile_id = ? AND f.status = 'active' AND f.muted = 0 AND f.id > ? AND (np.push_on = 1 OR np.telegram_on = 1 OR np.email_on = 1) ORDER BY f.id LIMIT ?").bind(job.profile_id, cursor, size).all());
     } else {
       const join = important ? "LEFT JOIN" : "JOIN", consent = important ? "" : " AND (np.push_on = 1 OR np.telegram_on = 1 OR np.email_on = 1)";
@@ -326,7 +331,7 @@ async function processJob(ctx, job, cat) {
       if (stopNow(ctx)) { processedAll = false; break; }
       const r = ctx.rc.get(row.user_id); cursor = row.cur; if (!r) continue;
       stats.considered++;
-      const msg = { jobId: job.id, kind: job.kind === "broadcast" ? "broadcast" : "item_new", title: job.title, body: job.body, url: job.url, image: job.image_url, brandId: job.profile_id || null, channels, important, quota };
+      const msg = { jobId: job.id, kind: job.kind === "broadcast" ? "broadcast" : job.kind === "brand_message" ? "brand_message" : "item_new", title: job.title, body: job.body, url: job.url, image: job.image_url, brandId: job.profile_id || null, channels, important, quota };
       const res = await deliver(ctx, r, msg);
       if (res.status === "sent") { ctx.sends++; stats.reached++; stats.sent[res.channel] = (stats.sent[res.channel] || 0) + 1; }
       else if (res.status === "deferred") stats.deferred++;
@@ -452,7 +457,7 @@ async function createBroadcast(env, b, S) {
 export async function runNotifyNightly(env, opts = {}) {
   const S = await getSettings(env), out = { reminders: 0, digests: 0, pruned: 0 };
   if (!S.notify_enabled) return { skipped: "alerts are switched off" };
-  const m = meter(env, S.notify_budget_per_run), db = m.env.DB, now = opts.now || Date.now();
+  const m = meter(env, Math.min(S.notify_budget_per_run, 24)), db = m.env.DB, now = opts.now || Date.now();
   try {   // trial and plan endings (once per threshold)
     const cat = await getCatalog(m.env);
     for (const d of [3, 1]) {
@@ -521,6 +526,23 @@ async function ensurePrefs(env, S, uid, patch = {}) {
   const keys = Object.keys(patch).filter((k) => k in cols && patch[k] !== undefined);
   if (keys.length) await env.DB.prepare(`UPDATE notify_prefs SET ${keys.map((k) => k + " = ?").join(", ")}, updated_at = ? WHERE user_id = ?`).bind(...keys.map((k) => patch[k]), sqlTime(Date.now()), uid).run();
 }
+
+async function ownedBrand(env, uid, pid) {
+  if (!pid) return null;
+  const { results } = await env.DB.prepare("SELECT id, slug, business_name, tier_id, max_products, moderation_status, suspended_at FROM profiles WHERE id = ? AND owner_id = ?").bind(pid, uid).all();
+  return results[0] || null;
+}
+/** Plain numbers for the "Send to my Circle" screen. */
+async function circleNumbers(env, S, br, now) {
+  const q = async (sql, ...b) => Number(((await env.DB.prepare(sql).bind(...b).all()).results[0] || {}).n) || 0;
+  const active = await q("SELECT COUNT(*) AS n FROM follows WHERE profile_id = ? AND status = 'active'", br.id);
+  const waiting = await q("SELECT COUNT(*) AS n FROM follows WHERE profile_id = ? AND status = 'waiting'", br.id);
+  const reachable = await q("SELECT COUNT(*) AS n FROM follows f JOIN notify_prefs np ON np.user_id = f.user_id WHERE f.profile_id = ? AND f.status = 'active' AND f.muted = 0 AND (np.push_on = 1 OR np.telegram_on = 1 OR np.email_on = 1)", br.id);
+  const { limits } = await getProfileLimits(env, br), lim = Number(limits.circle_messages_per_month), limit = Number.isFinite(lim) ? lim : 0;
+  const month = sqlTime(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1));
+  const used = await q("SELECT COUNT(*) AS n FROM notify_jobs WHERE profile_id = ? AND kind = 'brand_message' AND created_at >= ?", br.id, month);
+  return { active, waiting, reachable, limit, used, notifiable: !!Number(limits.followers_notifiable), enabled: !!S.notify_enabled };
+}
 const feedWhere = "e.profile_id IN (SELECT profile_id FROM follows WHERE user_id = ? AND status != 'left' AND muted = 0 ORDER BY updated_at DESC LIMIT ?)";
 
 export async function routeNotifyApi(request, env, ctx, url) {
@@ -562,8 +584,57 @@ export async function routeNotifyApi(request, env, ctx, url) {
     }
     if (method !== "GET" && !sameOrigin(request)) return fail("Not allowed", 403);
     const uid = await sessionUser(request, env);
+    if (method === "GET" && path === "/api/notify/badge") {          // tiny: the red number on the header bell
+      if (!uid) return json({ ok: true, n: 0, m: 0 });
+      const nowB = Date.now(), cutoffB = sqlTime(nowB - S.notify_feed_days * DAY);
+      const { results: pb } = await env.DB.prepare("SELECT feed_seen_at FROM notify_prefs WHERE user_id = ?").bind(uid).all();
+      const sinceB = pb[0] && pb[0].feed_seen_at && pb[0].feed_seen_at > cutoffB ? pb[0].feed_seen_at : cutoffB;
+      const { results: nb } = await env.DB.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM brand_events e WHERE ${feedWhere} AND e.created_at > ? LIMIT 100)`).bind(uid, S.notify_feed_brands, sinceB).all();
+      const { results: mb } = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT 1 FROM inbox WHERE user_id = ? AND read_at IS NULL LIMIT 100)").bind(uid).all();
+      return json({ ok: true, n: Number(nb[0].n), m: Number(mb[0].n) }, 200, { "cache-control": "private, max-age=30" });
+    }
     if (!uid) return fail("Please sign in.", 401);
     const now = Date.now(), stamp = sqlTime(now);
+
+    if (method === "POST" && path === "/api/notify/test") {          // "Send me a test": proves a channel really works
+      const b = await readJson(request), ch = String(b.channel || "");
+      if (!CHANNELS.includes(ch)) return fail("Choose phone, Telegram or email.");
+      if (!(await once(env, `test:${uid}:${Math.floor(now / 30000)}`))) return fail("Please wait a few seconds before testing again.", 429);
+      const c = await makeCtx(env, S, { origin: url.origin }), rc = await loadRecipients(c, [uid]), r = rc.get(uid); if (!r) return fail("Account not found.", 404); c.rc.set(uid, r);
+      const res = await deliver(c, r, { kind: "test", title: "BiziPlex test ✓", body: "It works! This is how news from brands you follow will reach you.", url: "/updates", channels: [ch], important: true });
+      await flush(c);
+      const why = res.status === "sent" ? "" : res.reason === "nochannel" ? (ch === "push" ? "No phone is connected yet. Turn on phone alerts first." : ch === "telegram" ? "Telegram is not connected yet." : "Email isn't available yet.") : res.status === "retry" || res.status === "failed" ? "We tried but it didn't go through (" + String(res.error || "").slice(0, 60) + "). Please try again." : "Not sent.";
+      return json({ success: res.status === "sent", message: why });
+    }
+    if (path === "/api/notify/circle/preview" && method === "GET") {
+      const pid = String(url.searchParams.get("profile_id") || ""), br = await ownedBrand(env, uid, pid); if (!br) return fail("Not your profile.", 403);
+      return json({ ok: true, ...(await circleNumbers(env, S, br, now)) });
+    }
+    if (path === "/api/notify/circle/sent" && method === "GET") {
+      const pid = String(url.searchParams.get("profile_id") || ""), br = await ownedBrand(env, uid, pid); if (!br) return fail("Not your profile.", 403);
+      const off = Math.max(0, Math.min(200, Number(url.searchParams.get("offset")) || 0));
+      const { results } = await env.DB.prepare("SELECT id, kind, title, body, status, stats, note, created_at FROM notify_jobs WHERE profile_id = ? AND kind IN ('brand_event','brand_message') ORDER BY id DESC LIMIT 7 OFFSET ?").bind(pid, off).all();
+      return json({ ok: true, items: results.slice(0, 6).map((j) => ({ ...j, stats: j.stats ? JSON.parse(j.stats) : null })), next: results.length > 6 ? off + 6 : null });
+    }
+    if (path === "/api/notify/circle/send" && method === "POST") {
+      const b = await readJson(request), br = await ownedBrand(env, uid, String(b.profile_id || "")); if (!br) return fail("Not your profile.", 403);
+      if (br.suspended_at || br.moderation_status !== "approved") return fail("Your brand can't send messages right now.", 403);
+      const title = clean(b.title, 60), text = clean(b.body, 240);
+      if (title.length < 3 || text.length < 5) return fail("Write a short title and a message (at least a few words).");
+      if (!checkText(title + " " + text).passed) return fail("That message isn't allowed. Please rephrase it.", 422);
+      const nums = await circleNumbers(env, S, br, now);
+      if (nums.limit === 0) return fail("Messages to your Circle come with a paid plan. Your people still see your new items in their News.", 403);
+      if (nums.limit > 0 && nums.used >= nums.limit) return fail(`You've sent ${nums.limit} message${nums.limit === 1 ? "" : "s"} this month, which is what your plan allows. Upgrade to send more.`, 403);
+      const { results: recent } = await env.DB.prepare("SELECT COUNT(*) AS n FROM notify_jobs WHERE profile_id = ? AND kind = 'brand_message' AND created_at > ?").bind(br.id, sqlTime(now - 10 * 60000)).all();
+      if (Number(recent[0].n) > 0) return fail("You just sent one. Please wait about 10 minutes before the next.", 429);
+      const T = (await loadTemplates(env)).brand_message, ref = crypto.randomUUID(), link = `/b/${encodeURIComponent(br.slug)}`, body = `${title}. ${text}`;
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO brand_events (profile_id, kind, ref_id, title, body, url) VALUES (?, 'note', ?, ?, ?, ?)").bind(br.id, ref, br.business_name, body, link),
+        env.DB.prepare("INSERT INTO notify_jobs (kind, ref_id, profile_id, title, body, url, audience, channels, important, created_by) VALUES ('brand_message', ?, ?, ?, ?, ?, ?, ?, 0, 'owner')").bind(ref, br.id, br.business_name, body, link, "followers:" + br.id, T.channels)
+      ]);
+      ctx.waitUntil(runNotifyQueue(env, { origin: url.origin, maxBudget: Math.min(S.notify_budget_per_run, 30) }));
+      return json({ success: true, willAlert: nums.reachable, inNews: nums.active + nums.waiting, waiting: nums.waiting });
+    }
 
     if (method === "GET" && path === "/api/notify/me") {
       const { results: pr } = await env.DB.prepare("SELECT * FROM notify_prefs WHERE user_id = ?").bind(uid).all();
