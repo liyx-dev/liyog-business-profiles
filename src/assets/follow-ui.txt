@@ -203,7 +203,7 @@
   }
 
   /* ---------- the brand page: button beside the name and badges ---------- */
-  function mountBrand(p, isOwner) {
+  function mountBrand(p, isOwner) { window.__BZ_PROFILE_ID__ = p && p.id; window.__BZ_OWNER_VIEW__ = !!isOwner;
     var anchor = document.getElementById("lp-badges") || document.getElementById("lp-category-badge");
     if (!anchor || document.getElementById("bz-fl-brand")) return;
     var d = document.createElement("div"); d.id = "bz-fl-brand"; d.className = "bz-fl-brandrow";
@@ -219,6 +219,19 @@
   function boot() { hydrate(document); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 
+  
+  /* ---------- Round 12C: count taps on WhatsApp and Call (one tiny message each; ads have their own counting) ---------- */
+  document.addEventListener("click", function (e) {
+    try {
+      var el = e.target.closest && e.target.closest('a[href^="https://wa.me"],a[href^="tel:"],[data-action="whatsapp"],[data-action="call"],#lp-btn-whatsapp,#lp-btn-call');
+      if (!el || el.closest("[data-ad-t]") || window.__BZ_OWNER_VIEW__) return;
+      var kind = el.matches('a[href^="tel:"],[data-action="call"],#lp-btn-call') ? "call" : "wa";
+      var card = el.closest("[data-product-id]"), pid = window.__BZ_PROFILE_ID__ || (window.__BZ_BRAND__ && window.__BZ_BRAND__.profileId) || null, product = card ? card.getAttribute("data-product-id") : null;
+      if (!pid && !product) return;
+      var body = JSON.stringify({ pid: pid, product: product, kind: kind });
+      if (!(navigator.sendBeacon && navigator.sendBeacon(BASE + "/api/perf/track", new Blob([body], { type: "text/plain;charset=UTF-8" })))) fetch(BASE + "/api/perf/track", { method: "POST", body: body, keepalive: true, headers: { "content-type": "text/plain;charset=UTF-8" } }).catch(function () {});
+    } catch (err) { /* counting must never get in the way */ }
+  }, true);
   window.LiyogFollow = { hydrate: hydrate, mountBrand: mountBrand, nudge: nudge, join: join, getConfig: getConfig, inlinePrompt: inlinePrompt };
 })();
 
