@@ -15,6 +15,6 @@ export function updatesShellHtml(url) {
     active: "",
     extraHead: `<link rel="stylesheet" href="${o}/brands.css"><link rel="stylesheet" href="${o}/follow.css">`,
     bodyHtml: `<div class="lp-root lp-embed"><div id="bz-updates-root"><p style="padding:24px">Loading…</p></div></div>`,
-    scripts: [`${o}/brands.js`, `${o}/notify-ui.js`]
+    scripts: ["/notify-ui.js"]   // buildSitePageHtml adds the site address itself
   });
 }
